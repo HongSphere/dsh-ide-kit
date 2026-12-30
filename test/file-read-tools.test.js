@@ -90,7 +90,10 @@ test('find drops ignore filtering on request and reports an empty result', async
   assert.deepEqual(empty.data.files, [])
 
   await find.execute({ pattern: '*', include_ignored: true }, fakeExec())
-  assert.ok(!runner.calls.at(-1).args.includes('--exclude-standard'))
+  const ignoredArgs = runner.calls.findLast(call => call.args.includes('--others')).args
+  assert.ok(!ignoredArgs.includes('--exclude-standard'))
+  assert.ok(ignoredArgs.includes('--exclude=node_modules/'))
+  assert.ok(ignoredArgs.includes('--exclude=target/'))
 })
 
 test('find falls back to a bounded walk outside a repository', async () => {

@@ -12,7 +12,7 @@
 
 import { IDE_CODES, ideError } from './errors.js'
 import { NO_EXTERNAL_DIFF, assertRef, assertRepoPaths, gitArgv, pathspecArgs } from './git-args.js'
-import { readTextVersioned, resolveInWorkspace } from './files.js'
+import { mapFsError, readTextVersioned, resolveInWorkspace } from './files.js'
 import { openRepository } from './tools/git-read.js'
 
 /** Prefix of every route this plugin registers. */
@@ -245,19 +245,135 @@ export function createUiHandlers({ platform, runner, definitions }) {
     },
 
     /**
+     * GET /api/dsh-ide/dir?sessionId=...&path=...
+     *
+     * Lazy one-level directory listing for the Explorer (VS Code style).
+     * Lists direct children of the requested workspace-relative directory
+     * (hiding only `.git` and symlink escapes) and marks git-ignored entries
+     * via `git check-ignore` so the UI can render them dimmed.
+     *
+     * @param {Request} request - route request.
+     * @returns {Promise<Response>} direct children of the directory.
+     */
+    async dir(request) {
+      const url = new URL(request.url)
+      const session = liveSession(url.searchParams.get('sessionId'))
+      const rawInput = (url.searchParams.get('path') ?? '').trim()
+      if (rawInput.startsWith('/') || rawInput.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(rawInput)) {
+        throw ideError(IDE_CODES.INVALID_ARGUMENT, 'path must be relative to the session workspace')
+      }
+      const rawPath = rawInput.replace(/\/+$/, '')
+      const workspace = platform.workingDirectory.get(session)
+      const fs = platform.fs
+      let root
+      let target
+      let relDir = ''
+      try {
+        root = await fs.resolve(workspace, { signal: request.signal })
+        if (rawPath === '' || rawPath === '.') {
+          target = root
+        } else {
+          const resolved = await resolveInWorkspace(platform, { workspace, path: rawPath, signal: request.signal })
+          target = resolved.target
+          relDir = rawPath.replace(/\\/g, '/').replace(/\/+$/, '')
+        }
+        const info = await fs.stat(target, request.signal)
+        if (info === undefined) {
+          throw ideError(IDE_CODES.FILE_NOT_FOUND, `"${relDir || '.'}" does not exist`)
+        }
+        if (info.type !== 'directory') {
+          throw ideError(IDE_CODES.NOT_A_DIRECTORY, `"${relDir || '.'}" is not a directory`)
+        }
+      } catch (error) {
+        throw mapFsError(error)
+      }
+
+      let rawEntries
+      try {
+        rawEntries = await fs.listDir(target, request.signal)
+      } catch (error) {
+        throw mapFsError(error)
+      }
+
+      const prefix = relDir === '' ? '' : `${relDir}/`
+      /** @type {{ name: string, path: string, type: 'directory' | 'file', ignored: boolean }[]} */
+      const entries = []
+      for (const entry of rawEntries) {
+        if (!entry || typeof entry.name !== 'string' || entry.name === '' || entry.name === '.git') continue
+        if (entry.type !== 'directory' && entry.type !== 'file') continue
+        if (entry.target && !fs.contains(root, entry.target)) continue
+        entries.push({
+          name: entry.name,
+          path: `${prefix}${entry.name}`,
+          type: entry.type,
+          ignored: false,
+        })
+      }
+
+      // Best-effort git ignore marking (silent fallback outside Git repos).
+      if (entries.length > 0 && typeof runner?.run === 'function') {
+        const ignoredSet = new Set()
+        const CHUNK = 100
+        for (let i = 0; i < entries.length; i += CHUNK) {
+          const slice = entries.slice(i, i + CHUNK)
+          const checkPaths = slice.map(item => (item.type === 'directory' ? `${item.path}/` : item.path))
+          try {
+            const res = await runner.run(
+              gitArgv(['-c', 'core.quotePath=false', 'check-ignore', '--', ...checkPaths]),
+              { cwd: workspace, signal: request.signal },
+            )
+            if (res.code === 0 && res.stdout) {
+              for (const rawLine of res.stdout.split(/\r?\n/)) {
+                if (rawLine !== '') ignoredSet.add(rawLine.replace(/\/+$/, ''))
+              }
+            } else if (res.code !== 1) {
+              // Exit code 128 = not a git repo; stop checking further chunks.
+              break
+            }
+          } catch {
+            break
+          }
+        }
+        if (ignoredSet.size > 0) {
+          for (const item of entries) {
+            if (ignoredSet.has(item.path)) item.ignored = true
+          }
+        }
+      }
+
+      entries.sort((a, b) => {
+        if (a.type !== b.type) return a.type === 'directory' ? -1 : 1
+        return a.name.localeCompare(b.name)
+      })
+
+      const caps = capabilitiesOf(session)
+      return json({
+        ok: true,
+        data: {
+          path: relDir,
+          entries,
+          capabilities: { fileWrite: caps.fileWrite, gitWrite: caps.gitWrite, policyMode: caps.policyMode },
+        },
+      })
+    },
+
+    /**
      * GET /api/dsh-ide/files?sessionId=...
      *
      * @param {Request} request - route request.
-     * @returns {Promise<Response>} workspace files for the explorer.
+     * @returns {Promise<Response>} workspace files for path filtering and go-to-definition.
      */
     async files(request) {
       const url = new URL(request.url)
       const session = liveSession(url.searchParams.get('sessionId'))
-      const result = await tool('dsh_ide_file_find').execute({ pattern: '**', limit: 1000 }, execFor(session, request))
+      const result = await tool('dsh_ide_file_find').execute({ pattern: '**', limit: 20000 }, execFor(session, request))
       const caps = capabilitiesOf(session)
       return json({
         ok: true,
-        data: { ...result.data, capabilities: { fileWrite: caps.fileWrite, gitWrite: caps.gitWrite, policyMode: caps.policyMode } },
+        data: {
+          ...result.data,
+          capabilities: { fileWrite: caps.fileWrite, gitWrite: caps.gitWrite, policyMode: caps.policyMode },
+        },
         truncated: result.truncated,
       })
     },
@@ -608,6 +724,7 @@ export function registerUiRoutes(ctx, deps) {
   const routes = [
     { name: 'status', path: `${UI_ROUTE_PREFIX}/status`, methods: ['GET'] },
     { name: 'branches', path: `${UI_ROUTE_PREFIX}/branches`, methods: ['GET'] },
+    { name: 'dir', path: `${UI_ROUTE_PREFIX}/dir`, methods: ['GET'] },
     { name: 'files', path: `${UI_ROUTE_PREFIX}/files`, methods: ['GET'] },
     { name: 'file', path: `${UI_ROUTE_PREFIX}/file`, methods: ['GET'] },
     { name: 'fileWrite', path: `${UI_ROUTE_PREFIX}/file-write`, methods: ['POST'] },

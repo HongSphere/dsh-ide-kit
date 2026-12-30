@@ -61,8 +61,9 @@ window.__ModuleLoader__.load({
     }
 
     function basename(path) {
-      const index = String(path).lastIndexOf('/')
-      return index === -1 ? String(path) : String(path).slice(index + 1)
+      const text = String(path || '')
+      const slash = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'))
+      return slash === -1 ? text : text.slice(slash + 1)
     }
 
     function shortRepoLabel(path) {
@@ -545,6 +546,93 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function LazyDirNode(props) {
+      const entry = props.entry
+      const creatingHere = props.creatingDir === entry.path
+      const creatingDescendant = typeof props.creatingDir === 'string' && props.creatingDir.startsWith(entry.path + '/')
+      const expanded = Boolean(props.expandedDirs && props.expandedDirs[entry.path]) || creatingHere || creatingDescendant
+      const children = props.dirEntries && Array.isArray(props.dirEntries[entry.path]) ? props.dirEntries[entry.path] : null
+      const loading = Boolean(props.loadingDirs && props.loadingDirs[entry.path])
+      const padding = 8 + props.depth * 14
+      const ignoredClass = entry.ignored ? ' dsh-ide-kit-tree-ignored' : ''
+      return h('div', { className: 'dsh-ide-kit-tree-node' },
+        h('div', { className: 'dsh-ide-kit-tree-dir-wrap' },
+          h('button', {
+            type: 'button',
+            className: 'dsh-ide-kit-tree-row dsh-ide-kit-tree-dir' + ignoredClass,
+            style: { paddingLeft: padding + 'px' },
+            onClick: function () { if (typeof props.onToggleDir === 'function') props.onToggleDir(entry.path) },
+            title: entry.path + (entry.ignored ? '（已被 Git 忽略）' : ''),
+            'aria-expanded': expanded,
+          },
+            h('span', { className: 'dsh-ide-kit-tree-chevron' + (expanded ? ' dsh-ide-kit-tree-chevron-open' : '') }, '▸'),
+            h(Icon, { name: expanded ? 'folderOpen' : 'folder', size: 14 }),
+            h('span', { className: 'dsh-ide-kit-tree-name' }, entry.name),
+          ),
+          typeof props.onStartCreateIn === 'function' ? h('button', {
+            type: 'button',
+            className: 'dsh-ide-kit-tree-add',
+            title: '在 ' + entry.path + ' 下新建文件',
+            'aria-label': '在 ' + entry.path + ' 下新建文件',
+            onClick: function (event) {
+              if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+              if (typeof props.onToggleDir === 'function') props.onToggleDir(entry.path, true)
+              props.onStartCreateIn(entry.path)
+            },
+          }, '+') : null,
+        ),
+        expanded ? h('div', { className: 'dsh-ide-kit-tree-children' },
+          creatingHere ? h(InlineCreateInput, {
+            value: props.newName,
+            indent: padding + 14,
+            placeholder: '在 ' + entry.name + '/ 中新建文件…',
+            ariaLabel: '在 ' + entry.path + ' 下新建文件',
+            onChange: props.onNewNameChange,
+            onSubmit: props.onSubmitCreate,
+            onCancel: props.onCancelCreate,
+          }) : null,
+          children === null
+            ? h('div', { className: 'dsh-ide-kit-tree-loading', style: { paddingLeft: (padding + 16) + 'px' } }, loading ? '加载中…' : '')
+            : children.length === 0
+              ? h('div', { className: 'dsh-ide-kit-tree-loading', style: { paddingLeft: (padding + 16) + 'px' } }, '（空目录）')
+              : children.map(function (child) {
+                if (child.type === 'directory') {
+                  return h(LazyDirNode, {
+                    key: 'd:' + child.path,
+                    entry: child,
+                    depth: props.depth + 1,
+                    dirEntries: props.dirEntries,
+                    expandedDirs: props.expandedDirs,
+                    loadingDirs: props.loadingDirs,
+                    onToggleDir: props.onToggleDir,
+                    activePath: props.activePath,
+                    onOpen: props.onOpen,
+                    creatingDir: props.creatingDir,
+                    newName: props.newName,
+                    onNewNameChange: props.onNewNameChange,
+                    onStartCreateIn: props.onStartCreateIn,
+                    onSubmitCreate: props.onSubmitCreate,
+                    onCancelCreate: props.onCancelCreate,
+                  })
+                }
+                return h('button', {
+                  key: 'f:' + child.path,
+                  type: 'button',
+                  className: 'dsh-ide-kit-tree-row'
+                    + (props.activePath === child.path ? ' dsh-ide-kit-tree-row-active' : '')
+                    + (child.ignored ? ' dsh-ide-kit-tree-ignored' : ''),
+                  style: { paddingLeft: (padding + 16) + 'px' },
+                  title: child.path + (child.ignored ? '（已被 Git 忽略）' : ''),
+                  onClick: function () { props.onOpen(child.path) },
+                },
+                  h(Icon, { name: 'file', size: 13 }),
+                  h('span', { className: 'dsh-ide-kit-tree-name' }, child.name),
+                )
+              }),
+        ) : null,
+      )
+    }
+
     function FileExplorer(props) {
       const [filter, setFilter] = useState('')
       // creatingDir: null (closed), '' (root / full path in top bar), or 'dir/sub' (inline inside that folder).
@@ -552,8 +640,10 @@ window.__ModuleLoader__.load({
       const [newName, setNewName] = useState('')
       const query = filter.trim().toLowerCase()
       const files = props.files || []
+      const rootEntries = props.dirEntries && Array.isArray(props.dirEntries['']) ? props.dirEntries[''] : null
+      const useLazyTree = query === '' && rootEntries !== null
       const shown = query === '' ? files : files.filter(function (path) { return path.toLowerCase().includes(query) })
-      const tree = useMemo(function () { return buildFileTree(shown) }, [shown])
+      const tree = useMemo(function () { return useLazyTree ? null : buildFileTree(shown) }, [useLazyTree, shown])
 
       function startCreateAtTop() {
         if (creatingDir === '') {
@@ -588,10 +678,12 @@ window.__ModuleLoader__.load({
         props.onCreate(fullPath)
       }
 
+      const emptyWorkspace = useLazyTree ? rootEntries.length === 0 : shown.length === 0
+
       return h('div', { className: 'dsh-ide-kit-side-inner' },
         h('div', { className: 'dsh-ide-kit-side-head' },
           h('span', { className: 'dsh-ide-kit-side-title' }, '资源管理器'),
-          h('span', { className: 'dsh-ide-kit-count' }, String(files.length)),
+          files.length > 0 ? h('span', { className: 'dsh-ide-kit-count' }, String(files.length) + (props.truncated ? '+' : '')) : null,
           typeof props.onCreate === 'function' ? h('button', {
             type: 'button',
             className: 'dsh-ide-kit-icon-btn dsh-ide-kit-side-add',
@@ -619,11 +711,12 @@ window.__ModuleLoader__.load({
           }),
         ),
         h('div', { className: 'dsh-ide-kit-tree' },
-          props.loading && files.length === 0
+          query !== '' && props.truncated ? h('div', { className: 'dsh-ide-kit-tree-hint', role: 'status' }, '工作区文件超过 ' + files.length + ' 个，筛选仅覆盖前 ' + files.length + ' 个，其余文件请直接在目录树展开查看。') : null,
+          props.loading && rootEntries === null && files.length === 0
             ? h('div', { className: 'dsh-ide-kit-empty' }, '正在加载文件…')
-            : shown.length === 0
+            : emptyWorkspace
               ? h('div', { className: 'dsh-ide-kit-empty' },
-                files.length === 0 ? '工作区没有文件' : '没有匹配的文件',
+                query === '' ? '工作区没有文件' : '没有匹配的文件',
                 filter.trim() !== '' && typeof props.onCreate === 'function' ? h('div', { className: 'dsh-ide-kit-empty-create' },
                   h('button', {
                     type: 'button',
@@ -636,13 +729,17 @@ window.__ModuleLoader__.load({
                   }, '新建 ' + filter.trim()),
                 ) : null,
               )
-              : (query === ''
-                ? h('div', null,
-                  Array.from(tree.dirs.values()).sort(function (a, b) { return a.name.localeCompare(b.name) }).map(function (dir) {
-                    return h(TreeNode, {
-                      key: 'd:' + dir.name,
-                      node: dir,
+              : (useLazyTree
+                ? h('div', null, rootEntries.map(function (entry) {
+                  if (entry.type === 'directory') {
+                    return h(LazyDirNode, {
+                      key: 'd:' + entry.path,
+                      entry: entry,
                       depth: 0,
+                      dirEntries: props.dirEntries,
+                      expandedDirs: props.expandedDirs,
+                      loadingDirs: props.loadingDirs,
+                      onToggleDir: props.onToggleDir,
                       activePath: props.activePath,
                       onOpen: props.onOpen,
                       creatingDir: creatingDir,
@@ -652,36 +749,66 @@ window.__ModuleLoader__.load({
                       onSubmitCreate: submitCreate,
                       onCancelCreate: cancelCreate,
                     })
-                  }),
-                  tree.files.slice().sort(function (a, b) { return a.name.localeCompare(b.name) }).map(function (file) {
-                    return h('button', {
-                      key: 'f:' + file.path,
-                      type: 'button',
-                      className: 'dsh-ide-kit-tree-row' + (props.activePath === file.path ? ' dsh-ide-kit-tree-row-active' : ''),
-                      onClick: function () { props.onOpen(file.path) },
-                      title: file.path,
-                    },
-                      h(Icon, { name: 'file', size: 13 }),
-                      h('span', { className: 'dsh-ide-kit-tree-name' }, file.name),
-                    )
-                  }),
-                )
-                : shown.slice(0, 300).map(function (path) {
+                  }
                   return h('button', {
-                    key: path,
+                    key: 'f:' + entry.path,
                     type: 'button',
-                    className: 'dsh-ide-kit-tree-row dsh-ide-kit-tree-result' + (props.activePath === path ? ' dsh-ide-kit-tree-row-active' : ''),
-                    onClick: function () { props.onOpen(path) },
-                    title: path,
-                  }, h(Icon, { name: 'file', size: 13 }), h('span', { className: 'dsh-ide-kit-tree-name' }, path))
-                })),
+                    className: 'dsh-ide-kit-tree-row'
+                      + (props.activePath === entry.path ? ' dsh-ide-kit-tree-row-active' : '')
+                      + (entry.ignored ? ' dsh-ide-kit-tree-ignored' : ''),
+                    onClick: function () { props.onOpen(entry.path) },
+                    title: entry.path + (entry.ignored ? '（已被 Git 忽略）' : ''),
+                  },
+                    h(Icon, { name: 'file', size: 13 }),
+                    h('span', { className: 'dsh-ide-kit-tree-name' }, entry.name),
+                  )
+                }))
+                : (query === ''
+                  ? h('div', null,
+                    Array.from(tree.dirs.values()).sort(function (a, b) { return a.name.localeCompare(b.name) }).map(function (dir) {
+                      return h(TreeNode, {
+                        key: 'd:' + dir.name,
+                        node: dir,
+                        depth: 0,
+                        activePath: props.activePath,
+                        onOpen: props.onOpen,
+                        creatingDir: creatingDir,
+                        newName: newName,
+                        onNewNameChange: setNewName,
+                        onStartCreateIn: typeof props.onCreate === 'function' ? startCreateInDir : undefined,
+                        onSubmitCreate: submitCreate,
+                        onCancelCreate: cancelCreate,
+                      })
+                    }),
+                    tree.files.slice().sort(function (a, b) { return a.name.localeCompare(b.name) }).map(function (file) {
+                      return h('button', {
+                        key: 'f:' + file.path,
+                        type: 'button',
+                        className: 'dsh-ide-kit-tree-row' + (props.activePath === file.path ? ' dsh-ide-kit-tree-row-active' : ''),
+                        onClick: function () { props.onOpen(file.path) },
+                        title: file.path,
+                      },
+                        h(Icon, { name: 'file', size: 13 }),
+                        h('span', { className: 'dsh-ide-kit-tree-name' }, file.name),
+                      )
+                    }),
+                  )
+                  : shown.slice(0, 300).map(function (path) {
+                    return h('button', {
+                      key: path,
+                      type: 'button',
+                      className: 'dsh-ide-kit-tree-row dsh-ide-kit-tree-result' + (props.activePath === path ? ' dsh-ide-kit-tree-row-active' : ''),
+                      onClick: function () { props.onOpen(path) },
+                      title: path,
+                    }, h(Icon, { name: 'file', size: 13 }), h('span', { className: 'dsh-ide-kit-tree-name' }, path))
+                  }))),
         ),
       )
     }
 
     // ── lightweight syntax highlighting & line reference ────────────────────
 
-    const HIGHLIGHT_MAX_CHARS = 80000
+    const HIGHLIGHT_MAX_CHARS = 200000
 
     function langForPath(path) {
       const lower = String(path || '').toLowerCase()
@@ -708,7 +835,7 @@ window.__ModuleLoader__.load({
 
     const TOKEN_RULES = {
       js: /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|from|function|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|readonly|return|static|super|switch|this|throw|true|try|type|typeof|undefined|var|void|while|yield)\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/gi,
-      clike: /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:as|async|await|bool|break|case|catch|char|class|const|continue|default|defer|do|double|echo|else|enum|extern|false|final|float|fn|for|foreach|func|function|go|if|impl|import|in|int|interface|let|long|loop|match|mod|mut|namespace|new|nil|null|override|package|private|protected|pub|public|range|ref|return|select|self|Self|short|signed|sizeof|static|struct|super|switch|template|this|throw|trait|true|try|type|typedef|typename|uint|unsafe|unsigned|use|using|var|virtual|void|volatile|where|while)\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/g,
+      clike: /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_]*|#\[[^\]]+\]|\b(?:as|async|await|bool|break|case|catch|char|class|const|continue|default|defer|do|double|echo|else|enum|extends|extern|false|final|finally|float|fn|for|foreach|func|function|go|if|impl|implements|import|in|instanceof|int|interface|let|long|loop|match|mod|mut|namespace|new|nil|null|override|package|private|protected|pub|public|range|record|ref|return|sealed|select|self|Self|short|signed|sizeof|static|struct|super|switch|synchronized|template|this|throw|throws|trait|true|try|type|typedef|typename|uint|unsafe|unsigned|use|using|val|var|virtual|void|volatile|where|while)\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b/g,
       py: /#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b|\b\d+(?:\.\d+)?\b/g,
       rb: /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:alias|and|begin|break|case|class|def|do|else|elsif|end|ensure|false|for|if|in|module|next|nil|not|or|redo|rescue|require|require_relative|retry|return|self|super|then|true|undef|unless|until|when|while|yield)\b|\b\d+(?:\.\d+)?\b/g,
       sh: /#[^\n]*|"(?:\\.|[^"\\])*"|'[^']*'|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\b(?:case|do|done|elif|else|esac|export|fi|for|function|if|in|local|readonly|return|then|unset|until|while)\b|\b\d+\b/g,
@@ -716,11 +843,13 @@ window.__ModuleLoader__.load({
       ini: /[;#][^\n]*|^\s*\[[^\]]+\]|"(?:\\.|[^"\\])*"|'[^']*'|^\s*[A-Za-z0-9_.-]+(?=\s*=)|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?\b/gm,
       json: /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g,
       css: /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[a-z-]+|--[a-z0-9-]+|#[0-9a-f]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b/gi,
-      html: /<!--[\s\S]*?-->|<\/?[a-zA-Z][a-zA-Z0-9:-]*|\/?>|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[a-zA-Z-:]+(?==)/g,
+      html: /<!--[\s\S]*?-->|[#$]\{[^}\n]+\}|<\/?[a-zA-Z][a-zA-Z0-9:-]*|\/?>|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[a-zA-Z-:]+(?==)/g,
       yaml: /#[^\n]*|"(?:\\.|[^"\\])*"|'[^']*'|^[ \t-]*[A-Za-z0-9_.-]+(?=\s*:)|\b(?:true|false|null|yes|no)\b|-?\b\d+(?:\.\d+)?\b/gm,
       md: /^#{1,6} [^\n]*|```[^\n]*|`[^`\n]+`|\*\*[^*\n]+\*\*/gm,
-      sql: /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|\b(?:ADD|ALL|ALTER|AND|AS|ASC|BETWEEN|BY|CASE|CREATE|DELETE|DESC|DISTINCT|DROP|ELSE|END|EXISTS|FROM|GROUP|HAVING|IN|INDEX|INNER|INSERT|INTO|IS|JOIN|LEFT|LIKE|LIMIT|NOT|NULL|OFFSET|ON|OR|ORDER|OUTER|PRIMARY|RIGHT|SELECT|SET|TABLE|THEN|UNION|UPDATE|VALUES|WHEN|WHERE)\b|\b\d+(?:\.\d+)?\b/gi,
+      sql: /--[^\n]*|\/\*[\s\S]*?\*\/|[#$]\{[^}\n]+\}|#[^\n]*|'(?:''|[^'])*'|`[^`\n]+`|"(?:""|[^"\n])*"|:[A-Za-z_][A-Za-z0-9_]*|\$\d+|\b(?:ADD|AFTER|ALL|ALTER|ANALYZE|AND|AS|ASC|AUTO_INCREMENT|BEFORE|BEGIN|BETWEEN|BY|CASCADE|CASE|CHARACTER|CHARSET|CHECK|COLLATE|COLUMN|COMMENT|COMMIT|CONFLICT|CONSTRAINT|CREATE|CROSS|CURRENT_DATE|CURRENT_TIMESTAMP|DATABASE|DEFAULT|DELETE|DESC|DISTINCT|DO|DROP|ELSE|END|ENGINE|EXCEPT|EXISTS|EXPLAIN|FALSE|FOREIGN|FROM|FULL|FUNCTION|GRANT|GROUP|HAVING|IF|ILIKE|IN|INDEX|INNER|INSERT|INTERSECT|INTO|IS|JOIN|KEY|LEFT|LIKE|LIMIT|LOCK|MATERIALIZED|NATURAL|NOT|NOTHING|NULL|OFFSET|ON|OR|ORDER|OUTER|OVER|PARTITION|PRIMARY|PROCEDURE|RECURSIVE|REFERENCES|RENAME|REPLACE|RESTRICT|RETURNING|REVOKE|RIGHT|ROLLBACK|ROW|ROWS|SCHEMA|SELECT|SET|SHOW|SIMILAR|START|TABLE|TEMPORARY|THEN|TO|TRANSACTION|TRIGGER|TRUE|TRUNCATE|UNION|UNIQUE|UNSIGNED|UPDATE|USE|USING|VALUES|VIEW|WHEN|WHERE|WINDOW|WITH)\b|\b(?:BIGINT|BIGSERIAL|BINARY|BIT|BLOB|BOOL|BOOLEAN|BYTEA|CHAR|CLOB|DATE|DATETIME|DECIMAL|DOUBLE|ENUM|FLOAT|INT|INTEGER|INTERVAL|JSON|JSONB|LONGBLOB|LONGTEXT|MEDIUMINT|MEDIUMTEXT|NUMERIC|NVARCHAR|REAL|SERIAL|SMALLINT|TEXT|TIME|TIMESTAMP|TIMESTAMPTZ|TINYINT|UUID|VARBINARY|VARCHAR)\b|\b(?:ABS|AVG|CAST|CEIL|CHAR_LENGTH|COALESCE|CONCAT|CONCAT_WS|CONVERT|COUNT|DATEDIFF|DATE_FORMAT|DATE_TRUNC|DENSE_RANK|EXTRACT|FIRST_VALUE|FLOOR|GROUP_CONCAT|IFNULL|JSONB_EXTRACT_PATH|JSON_AGG|JSON_EXTRACT|LAG|LAST_VALUE|LEAD|LENGTH|LOWER|LTRIM|MAX|MIN|NOW|NULLIF|NVL|RANK|ROUND|ROW_NUMBER|RTRIM|STRING_AGG|SUBSTR|SUBSTRING|SUM|TIMESTAMPDIFF|TRIM|UPPER)(?=\s*\()|\b\d+(?:\.\d+)?\b/gi,
     }
+
+    const SQL_TYPES_AND_FNS = /^(?:BIGINT|BIGSERIAL|BINARY|BIT|BLOB|BOOL|BOOLEAN|BYTEA|CHAR|CLOB|DATE|DATETIME|DECIMAL|DOUBLE|ENUM|FLOAT|INT|INTEGER|INTERVAL|JSON|JSONB|LONGBLOB|LONGTEXT|MEDIUMINT|MEDIUMTEXT|NUMERIC|NVARCHAR|REAL|SERIAL|SMALLINT|TEXT|TIME|TIMESTAMP|TIMESTAMPTZ|TINYINT|UUID|VARBINARY|VARCHAR|ABS|AVG|CAST|CEIL|CHAR_LENGTH|COALESCE|CONCAT|CONCAT_WS|CONVERT|COUNT|DATEDIFF|DATE_FORMAT|DATE_TRUNC|DENSE_RANK|EXTRACT|FIRST_VALUE|FLOOR|GROUP_CONCAT|IFNULL|JSONB_EXTRACT_PATH|JSON_AGG|JSON_EXTRACT|LAG|LAST_VALUE|LEAD|LENGTH|LOWER|LTRIM|MAX|MIN|NOW|NULLIF|NVL|RANK|ROUND|ROW_NUMBER|RTRIM|STRING_AGG|SUBSTR|SUBSTRING|SUM|TIMESTAMPDIFF|TRIM|UPPER)$/i
 
     function classifyToken(lang, token) {
       if (lang === 'json') {
@@ -735,9 +864,25 @@ window.__ModuleLoader__.load({
       }
       if (lang === 'html') {
         if (token.startsWith('<!--')) return 'cmt'
+        if (token.startsWith('#{') || token.startsWith('${')) return 'attr'
         if (token.startsWith('<') || token.endsWith('>')) return 'kw'
         if (token.startsWith('"') || token.startsWith("'")) return 'str'
         return 'attr'
+      }
+      if (lang === 'sql') {
+        if (token.startsWith('--') || token.startsWith('/*') || (token.startsWith('#') && !token.startsWith('#{'))) return 'cmt'
+        if (token.startsWith("'")) return 'str'
+        if (token.startsWith('`') || token.startsWith('"') || token.startsWith('#{') || token.startsWith('${') || token.startsWith(':') || token.startsWith('$')) return 'attr'
+        if (/^\d/.test(token)) return 'num'
+        if (SQL_TYPES_AND_FNS.test(token)) return 'type'
+        return 'kw'
+      }
+      if (lang === 'clike') {
+        if (token.startsWith('//') || token.startsWith('/*')) return 'cmt'
+        if (token.startsWith('"') || token.startsWith("'") || token.startsWith('`')) return 'str'
+        if (token.startsWith('@') || token.startsWith('#[')) return 'attr'
+        if (/^\d/.test(token)) return 'num'
+        return 'kw'
       }
       if (lang === 'css') {
         if (token.startsWith('/*')) return 'cmt'
@@ -840,13 +985,205 @@ window.__ModuleLoader__.load({
       return parts.join('/')
     }
 
+    function resolveGoPackageFiles(specifier, files) {
+      const list = Array.isArray(files) ? files : []
+      const pkg = String(specifier || '').replace(/^go:/, '')
+      const parts = pkg.split('/').filter(Boolean)
+      for (let i = 0; i < parts.length; i += 1) {
+        const dir = parts.slice(i).join('/') + '/'
+        const hits = list.filter(function (p) {
+          if (!p.endsWith('.go') || p.endsWith('_test.go')) return false
+          const idx = p.startsWith(dir) ? 0 : p.indexOf('/' + dir)
+          if (idx === -1) return false
+          const rest = p.slice(idx + (idx === 0 ? dir.length : dir.length + 1))
+          return !rest.includes('/')
+        })
+        if (hits.length > 0) return hits
+      }
+      return []
+    }
+
+    function parseJavaWildcards(text) {
+      const raw = String(text || '')
+      const pkgs = []
+      const re = /^\s*import\s+(?:static\s+)?([A-Za-z_][A-Za-z0-9_.]*)\.\*\s*;?/gm
+      let m
+      while ((m = re.exec(raw)) !== null) {
+        pkgs.push(m[1].replace(/\./g, '/'))
+      }
+      return pkgs
+    }
+
+    function inferVarType(text, varName) {
+      const raw = String(text || '')
+      const name = String(varName || '')
+      if (!name || /^[A-Z]/.test(name)) return null
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      // Java / Kotlin / C# field, parameter, or local variable: `private UserService userService;` / `List<User> users`
+      const javaRe = new RegExp('(?:^|[\\s(,;{])([A-Z][A-Za-z0-9_]*)(?:<[^\\n>]*>)?(?:\\[\\])?\\s+' + escaped + '\\b', 'm')
+      const javaHit = raw.match(javaRe)
+      if (javaHit) return javaHit[1]
+      // Go / Kotlin / TS typed declaration: `svc *UserService`, `val svc: UserService`, `svc: UserService`
+      const typedRe = new RegExp('\\b' + escaped + '\\s*(?::\\s*|\\s+)\\*?(?:[A-Za-z_][A-Za-z0-9_]*\\.)?([A-Z][A-Za-z0-9_]*)\\b')
+      const typedHit = raw.match(typedRe)
+      if (typedHit) return typedHit[1]
+      return null
+    }
+
+    function resolveTypeFile(fromPath, typeName, text, files, imports) {
+      const list = Array.isArray(files) ? files : []
+      if (!typeName || list.length === 0) return null
+      if (imports && imports[typeName]) {
+        const imported = resolveImportPath(fromPath, imports[typeName].specifier, list)
+        if (imported) return imported
+      }
+      const lowerFrom = String(fromPath || '').toLowerCase()
+      const isJavaLike = lowerFrom.endsWith('.java') || lowerFrom.endsWith('.kt')
+      if (!isJavaLike) return null
+      const slash = String(fromPath || '').lastIndexOf('/')
+      const baseDir = slash === -1 ? '' : String(fromPath).slice(0, slash)
+      const exts = lowerFrom.endsWith('.kt') ? ['.kt', '.java'] : ['.java', '.kt']
+      // 1. Same package directory
+      for (const ext of exts) {
+        const samePkg = (baseDir ? baseDir + '/' : '') + typeName + ext
+        if (list.includes(samePkg)) return samePkg
+      }
+      // 2. Wildcard imports (`import com.example.service.*;`)
+      const wildcards = parseJavaWildcards(text)
+      for (const pkg of wildcards) {
+        for (const ext of exts) {
+          const suffix = pkg + '/' + typeName + ext
+          const hit = list.find(function (p) { return p === suffix || p.endsWith('/' + suffix) })
+          if (hit) return hit
+        }
+      }
+      // 3. Unique/first workspace class file matching `<TypeName>.java` / `.kt`
+      for (const ext of exts) {
+        const hit = list.find(function (p) { return p === typeName + ext || p.endsWith('/' + typeName + ext) })
+        if (hit) return hit
+      }
+      return null
+    }
+
+    function extractJavaParents(text) {
+      const raw = String(text || '')
+      const parents = []
+      const seen = new Set()
+      const re = /\b(?:class|interface|enum|record)\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>\n]*>)?(?:\s+extends\s+([A-Za-z0-9_.,<>\s]+?))?(?:\s+implements\s+([A-Za-z0-9_.,<>\s]+?))?\s*\{/g
+      let m
+      while ((m = re.exec(raw)) !== null) {
+        const clauses = [m[1], m[2]].filter(Boolean)
+        for (const clause of clauses) {
+          const stripped = clause.replace(/<[^>]*>/g, '')
+          for (const part of stripped.split(',')) {
+            const name = part.trim().split('.').pop()
+            if (name && /^[A-Z][A-Za-z0-9_]*$/.test(name) && !seen.has(name)) {
+              seen.add(name)
+              parents.push(name)
+            }
+          }
+        }
+      }
+      return parents
+    }
+
+    function findMyBatisCounterpart(fromPath, text, files) {
+      const list = Array.isArray(files) ? files : []
+      if (list.length === 0) return null
+      const lower = String(fromPath || '').toLowerCase()
+      const base = basename(fromPath)
+      if (lower.endsWith('.java') || lower.endsWith('.kt')) {
+        const stem = base.replace(/\.(?:java|kt)$/i, '')
+        if (!/(?:Mapper|Dao|Repository)$/.test(stem)) return null
+        const targetName = stem + '.xml'
+        return list.find(function (p) { return p === targetName || p.endsWith('/' + targetName) }) || null
+      }
+      if (lower.endsWith('.xml')) {
+        const nsMatch = String(text || '').match(/<mapper\b[^>]*\bnamespace=["']([A-Za-z0-9_.]+)["']/)
+        if (nsMatch) {
+          const suffix = nsMatch[1].replace(/\./g, '/')
+          for (const ext of ['.java', '.kt']) {
+            const hit = list.find(function (p) { return p === suffix + ext || p.endsWith('/' + suffix + ext) })
+            if (hit) return hit
+          }
+        }
+        const stem = base.replace(/\.xml$/i, '')
+        for (const ext of ['.java', '.kt']) {
+          const hit = list.find(function (p) { return p === stem + ext || p.endsWith('/' + stem + ext) })
+          if (hit) return hit
+        }
+      }
+      return null
+    }
+
+    function inferModuleRoot(fromPath) {
+      const p = String(fromPath || '').replace(/\\/g, '/')
+      const srcIdx = p.indexOf('/src/')
+      if (srcIdx > 0) return p.slice(0, srcIdx)
+      const parts = p.split('/').filter(Boolean)
+      if (parts.length >= 3) return parts[0]
+      return ''
+    }
+
+    function isTestFilePath(path) {
+      return /(?:^|\/)(?:test|tests|__tests__)\/|(?:Test|Tests|Spec)\.[A-Za-z]+$|_test\.go$|\.(?:test|spec)\.[A-Za-z]+$/.test(String(path || ''))
+    }
+
+    function rankDefMatches(matches, currentPath, qualifier) {
+      const list = Array.isArray(matches) ? matches : []
+      const cur = String(currentPath || '')
+      const curSlash = cur.lastIndexOf('/')
+      const curDir = curSlash === -1 ? '' : cur.slice(0, curSlash)
+      const curMod = inferModuleRoot(cur)
+      const qLower = String(qualifier || '').toLowerCase()
+      const seen = new Set()
+      const deduped = []
+      for (const item of list) {
+        if (!item || typeof item.path !== 'string') continue
+        const key = item.path + ':' + item.line
+        if (seen.has(key)) continue
+        seen.add(key)
+        let score = 0
+        const slash = item.path.lastIndexOf('/')
+        const dir = slash === -1 ? '' : item.path.slice(0, slash)
+        if (curDir && dir === curDir) score += 30
+        if (curMod && (item.path === curMod || item.path.startsWith(curMod + '/'))) score += 15
+        score += isTestFilePath(item.path) ? -15 : 20
+        if (qLower && basename(item.path).toLowerCase().includes(qLower)) score += 25
+        deduped.push({ item: item, score: score })
+      }
+      deduped.sort(function (a, b) { return b.score - a.score })
+      return deduped.map(function (entry) { return entry.item })
+    }
+
     function resolveImportPath(fromPath, specifier, files) {
       const list = Array.isArray(files) ? files : []
       if (list.length === 0) return null
+      const rawSpec = String(specifier || '')
+      if (rawSpec.startsWith('java:')) {
+        const suffix = rawSpec.slice('java:'.length)
+        for (const ext of ['.java', '.kt']) {
+          const hit = list.find(function (p) { return p === suffix + ext || p.endsWith('/' + suffix + ext) })
+          if (hit) return hit
+        }
+        return null
+      }
+      if (rawSpec.startsWith('py:')) {
+        const suffix = rawSpec.slice('py:'.length)
+        for (const tail of [suffix + '.py', suffix + '/__init__.py']) {
+          const hit = list.find(function (p) { return p === tail || p.endsWith('/' + tail) })
+          if (hit) return hit
+        }
+        return null
+      }
+      if (rawSpec.startsWith('go:')) {
+        const goFiles = resolveGoPackageFiles(rawSpec, list)
+        return goFiles.length > 0 ? goFiles[0] : null
+      }
       const fileSet = new Set(list)
       const slash = String(fromPath || '').lastIndexOf('/')
       const baseDir = slash === -1 ? '' : String(fromPath).slice(0, slash)
-      const normalized = normalizeRelPath(baseDir, specifier)
+      const normalized = normalizeRelPath(baseDir, rawSpec)
       if (!normalized) return null
       for (const ext of RESOLVE_EXTS) {
         if (fileSet.has(normalized + ext)) return normalized + ext
@@ -915,20 +1252,52 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // Python: from .foo import bar as baz
-      const pyRe = /from\s+(\.{1,3}[A-Za-z0-9_.]*)\s+import\s+([^\n#]+)/g
+      // Python: relative `from .foo import bar` and absolute `from pkg.mod import bar as baz`
+      const pyRe = /from\s+(\.{1,3}[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)\s+import\s+([^\n#]+)/g
       while ((match = pyRe.exec(raw)) !== null) {
-        const dots = match[1].match(/^\.+/)[0]
-        const rest = match[1].slice(dots.length).replace(/\./g, '/')
-        const prefix = dots.length === 1 ? './' : '../'.repeat(dots.length - 1)
-        const specifier = prefix + rest
+        const mod = match[1]
+        let specifier
+        if (mod.startsWith('.')) {
+          const dots = mod.match(/^\.+/)[0]
+          const rest = mod.slice(dots.length).replace(/\./g, '/')
+          const prefix = dots.length === 1 ? './' : '../'.repeat(dots.length - 1)
+          specifier = prefix + rest
+        } else {
+          specifier = 'py:' + mod.replace(/\./g, '/')
+        }
         for (const entry of match[2].split(',')) {
-          const cleaned = entry.trim()
+          const cleaned = entry.replace(/[()]/g, '').trim()
           if (!cleaned) continue
           const parts = cleaned.split(/\s+as\s+/)
           const original = parts[0].trim()
           const local = (parts[1] || parts[0]).trim()
           if (local) map[local] = { specifier: specifier, original: original }
+        }
+      }
+
+      // Java / Kotlin: `import com.example.service.UserService;`
+      const javaRe = /^\s*import\s+(?:static\s+)?([A-Za-z_][A-Za-z0-9_.]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*;?/gm
+      while ((match = javaRe.exec(raw)) !== null) {
+        const pkgPath = match[1].replace(/\./g, '/')
+        const symbol = match[2]
+        map[symbol] = { specifier: 'java:' + pkgPath + '/' + symbol, original: symbol }
+      }
+
+      // Go: single `import "pkg/path"` or grouped `import ( alias "pkg/path" )`
+      const goSingleRe = /^\s*import\s+(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?"([^"]+)"/gm
+      while ((match = goSingleRe.exec(raw)) !== null) {
+        const pkg = match[2]
+        const alias = match[1] || pkg.split('/').pop()
+        if (alias) map[alias] = { specifier: 'go:' + pkg, original: null, namespace: true }
+      }
+      const goBlockRe = /import\s*\(([\s\S]*?)\)/g
+      while ((match = goBlockRe.exec(raw)) !== null) {
+        const entryRe = /^\s*(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?"([^"]+)"/gm
+        let em
+        while ((em = entryRe.exec(match[1])) !== null) {
+          const pkg = em[2]
+          const alias = em[1] || pkg.split('/').pop()
+          if (alias) map[alias] = { specifier: 'go:' + pkg, original: null, namespace: true }
         }
       }
 
@@ -981,13 +1350,21 @@ window.__ModuleLoader__.load({
       if (!escaped) return null
       const patterns = [
         new RegExp('^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s+' + escaped + '\\b'),
-        new RegExp('^\\s*(?:export\\s+)?(?:default\\s+)?class\\s+' + escaped + '\\b'),
-        new RegExp('^\\s*(?:export\\s+)?(?:const|let|var)\\s+' + escaped + '\\b'),
-        new RegExp('^\\s*(?:export\\s+)?(?:type|interface|enum)\\s+' + escaped + '\\b'),
+        new RegExp('^\\s*(?:export\\s+)?(?:default\\s+)?(?:public\\s+|private\\s+|protected\\s+|abstract\\s+|final\\s+|sealed\\s+|data\\s+)?(?:class|interface|enum|record|struct|trait)\\s+' + escaped + '\\b'),
+        new RegExp('^\\s*(?:export\\s+)?(?:const|let|var|type)\\s+' + escaped + '\\b'),
+        new RegExp('^\\s*(?:pub\\s+)?(?:async\\s+)?fn\\s+' + escaped + '\\b'),
+        new RegExp('^\\s*func\\s+(?:\\([^)]*\\)\\s*)?' + escaped + '\\b'),
+        new RegExp('^\\s*(?:async\\s+)?def\\s+' + escaped + '\\b'),
+        // Java / C# / Kotlin / C++ method declarations (one or more modifiers + return type + name + '(')
+        new RegExp('^\\s*(?:(?:public|private|protected|static|final|abstract|synchronized|override|virtual|async|default)\\s+)+(?:[A-Za-z0-9_<>,.?\\[\\]\\s]+?\\s+)?' + escaped + '\\s*\\('),
+        // Java / Kotlin interface or package-private method without visibility modifier (e.g. `List<User> getUserById(Long id);`)
+        new RegExp('^\\s*(?:@[A-Za-z0-9_]+(?:\\([^)]*\\))?\\s+)?(?:[A-Z][A-Za-z0-9_<>,.?\\[\\]\\s]*|void|boolean|byte|short|int|long|float|double|char)\\s+' + escaped + '\\s*\\('),
         new RegExp('^\\s*(?:async\\s+)?' + escaped + '\\s*\\([^)]*\\)\\s*\\{'),
         new RegExp('^\\s*' + escaped + '\\s*:\\s*(?:async\\s+)?(?:function|\\()'),
-        new RegExp('^\\s*(?:async\\s+)?def\\s+' + escaped + '\\b'),
-        new RegExp('^\\s*func\\s+(?:\\([^)]*\\)\\s*)?' + escaped + '\\b'),
+        // SQL table / view / function / procedure
+        new RegExp('^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:TEMPORARY\\s+)?(?:TABLE|VIEW|MATERIALIZED\\s+VIEW|FUNCTION|PROCEDURE|TRIGGER)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[`"\\[]?(?:[A-Za-z0-9_]+\\.)?[`"\\[]?' + escaped + '\\b', 'i'),
+        // MyBatis XML statement / resultMap id
+        new RegExp('<(?:select|insert|update|delete|sql|resultMap)\\b[^>]*\\bid=["\']' + escaped + '["\']'),
       ]
       const lines = String(text || '').split(/\r?\n/)
       for (let index = 0; index < lines.length; index += 1) {
@@ -1438,6 +1815,34 @@ window.__ModuleLoader__.load({
             onClick: function () { props.onReload(tab) },
           }, '加载磁盘版本'),
         ) : null,
+        props.defChoices && props.defChoices.items && props.defChoices.items.length > 0 ? h('div', { className: 'dsh-ide-kit-def-picker', role: 'region', 'aria-label': '定义候选列表' },
+          h('div', { className: 'dsh-ide-kit-def-picker-head' },
+            h('span', null, '找到 ' + props.defChoices.items.length + ' 处 "' + props.defChoices.symbol + '" 定义，请选择：'),
+            h('button', {
+              type: 'button',
+              className: 'dsh-ide-kit-icon-btn',
+              title: '关闭',
+              'aria-label': '关闭定义候选',
+              onClick: function () { if (typeof props.onCloseDefChoices === 'function') props.onCloseDefChoices() },
+            }, '×'),
+          ),
+          h('div', { className: 'dsh-ide-kit-def-picker-list' },
+            props.defChoices.items.map(function (item, idx) {
+              return h('button', {
+                key: item.path + ':' + item.line + ':' + idx,
+                type: 'button',
+                className: 'dsh-ide-kit-def-picker-row',
+                title: item.path + ':' + item.line,
+                onClick: function () {
+                  if (typeof props.onPickDefChoice === 'function') props.onPickDefChoice(item)
+                },
+              },
+                h('span', { className: 'dsh-ide-kit-def-picker-path' }, item.path + ':' + item.line),
+                h('span', { className: 'dsh-ide-kit-def-picker-code' }, String(item.text || '').trim().slice(0, 120)),
+              )
+            }),
+          ),
+        ) : null,
         findOpen ? h('div', { className: 'dsh-ide-kit-find-bar' },
           h('input', {
             ref: findInputRef,
@@ -1531,6 +1936,10 @@ window.__ModuleLoader__.load({
       const [branches, setBranches] = useState([])
       const [commits, setCommits] = useState([])
       const [files, setFiles] = useState([])
+      const [filesTruncated, setFilesTruncated] = useState(false)
+      const [dirEntries, setDirEntries] = useState({})
+      const [expandedDirs, setExpandedDirs] = useState({})
+      const [loadingDirs, setLoadingDirs] = useState({})
       const [filesLoading, setFilesLoading] = useState(false)
       const [loading, setLoading] = useState(false)
       const [waitingSession, setWaitingSession] = useState(false)
@@ -1544,6 +1953,7 @@ window.__ModuleLoader__.load({
       const [tabs, setTabs] = useState([])
       const [activePath, setActivePath] = useState(null)
       const [jumpTarget, setJumpTarget] = useState(null)
+      const [defChoices, setDefChoices] = useState(null)
       const [diff, setDiff] = useState({ text: '', loading: false, error: '' })
       const [message, setMessage] = useState('')
       const [newBranch, setNewBranch] = useState('')
@@ -1567,6 +1977,8 @@ window.__ModuleLoader__.load({
       const lastDiffKeyRef = useRef('')
       const tabsRef = useRef(tabs)
       tabsRef.current = tabs
+      const expandedDirsRef = useRef(expandedDirs)
+      expandedDirsRef.current = expandedDirs
       const sessionIdRef = useRef(sessionId)
       const previousSessionRef = useRef(sessionId)
 
@@ -1610,6 +2022,11 @@ window.__ModuleLoader__.load({
         setBranches([])
         setCommits([])
         setFiles([])
+        setFilesTruncated(false)
+        setDirEntries({})
+        setExpandedDirs({})
+        expandedDirsRef.current = {}
+        setLoadingDirs({})
         setLoading(false)
         setFilesLoading(false)
         setError('')
@@ -1621,6 +2038,7 @@ window.__ModuleLoader__.load({
         setTabs([])
         setActivePath(null)
         setJumpTarget(null)
+        setDefChoices(null)
         setDiff({ text: '', loading: false, error: '' })
         setMessage('')
         setNewBranch('')
@@ -1649,6 +2067,11 @@ window.__ModuleLoader__.load({
           setBranches([])
           setCommits([])
           setFiles([])
+          setFilesTruncated(false)
+          setDirEntries({})
+          setExpandedDirs({})
+          expandedDirsRef.current = {}
+          setLoadingDirs({})
           setError('')
           setGitError('')
           setNotice('')
@@ -1664,6 +2087,7 @@ window.__ModuleLoader__.load({
         clearRetryTimer()
         setLoading(true)
         setFilesLoading(true)
+        const openDirKeys = Object.keys(expandedDirsRef.current || {}).filter(function (k) { return Boolean(expandedDirsRef.current[k]) })
         Promise.all([
           apiGet('api/dsh-ide/status', { sessionId: sessionId }).then(
             function (payload) { return { ok: true, payload: payload } },
@@ -1675,10 +2099,18 @@ window.__ModuleLoader__.load({
             function (payload) { return { ok: true, payload: payload } },
             function (caught) { return { ok: false, error: caught } },
           ),
+          apiGet('api/dsh-ide/dir', { sessionId: sessionId, path: '' }).catch(function () { return null }),
+          Promise.all(openDirKeys.map(function (dirPath) {
+            return apiGet('api/dsh-ide/dir', { sessionId: sessionId, path: dirPath })
+              .then(function (payload) { return { path: dirPath, payload: payload } })
+              .catch(function () { return null })
+          })),
         ]).then(function (results) {
           if (cancelled) return
           const statusOutcome = results[0]
           const filesOutcome = results[3]
+          const rootDirPayload = results[4]
+          const openDirResults = results[5]
           const filesErr = filesOutcome && !filesOutcome.ok && filesOutcome.error ? errorText(filesOutcome.error) : ''
           const statusErr = statusOutcome && !statusOutcome.ok && statusOutcome.error ? errorText(statusOutcome.error) : ''
           const sessionNotActive = filesErr.includes('IDE_CONTEXT_UNAVAILABLE') || statusErr.includes('IDE_CONTEXT_UNAVAILABLE')
@@ -1692,6 +2124,7 @@ window.__ModuleLoader__.load({
             }
             setStatus(null)
             setFiles([])
+            setDirEntries({})
             setGitError('')
             if (retryCountRef.current < 12) {
               const delay = Math.min(4000, 600 + retryCountRef.current * 500)
@@ -1713,6 +2146,7 @@ window.__ModuleLoader__.load({
           setWaitingSession(false)
           const statusData = statusOutcome && statusOutcome.ok && statusOutcome.payload ? statusOutcome.payload.data : null
           const filesData = filesOutcome && filesOutcome.ok && filesOutcome.payload ? filesOutcome.payload.data : null
+          const rootDirData = rootDirPayload && rootDirPayload.data ? rootDirPayload.data : null
           if (statusData) {
             setStatus(statusData)
             setGitError('')
@@ -1720,7 +2154,10 @@ window.__ModuleLoader__.load({
             setStatus(null)
             setGitError(statusErr)
           }
-          const nextCaps = (statusData && statusData.capabilities) || (filesData && filesData.capabilities) || null
+          const nextCaps = (statusData && statusData.capabilities)
+            || (filesData && filesData.capabilities)
+            || (rootDirData && rootDirData.capabilities)
+            || null
           if (nextCaps) {
             setCapabilities({
               fileWrite: nextCaps.fileWrite !== false,
@@ -1730,12 +2167,27 @@ window.__ModuleLoader__.load({
           }
           setBranches(results[1] && results[1].data && Array.isArray(results[1].data.branches) ? results[1].data.branches : [])
           setCommits(results[2] && results[2].data && Array.isArray(results[2].data.commits) ? results[2].data.commits : [])
+          if (rootDirData && Array.isArray(rootDirData.entries)) {
+            setDirEntries(function (prev) {
+              const next = Object.assign({}, prev, { '': rootDirData.entries })
+              if (Array.isArray(openDirResults)) {
+                for (const item of openDirResults) {
+                  if (item && item.payload && item.payload.data && Array.isArray(item.payload.data.entries)) {
+                    next[item.path] = item.payload.data.entries
+                  }
+                }
+              }
+              return next
+            })
+          }
           if (filesOutcome && filesOutcome.ok) {
             setFiles(filesData && Array.isArray(filesData.files) ? filesData.files : [])
+            setFilesTruncated(Boolean(filesOutcome.payload && filesOutcome.payload.truncated))
             setError('')
           } else if (filesErr) {
             setFiles([])
-            setError(filesErr)
+            setFilesTruncated(false)
+            if (!(rootDirData && Array.isArray(rootDirData.entries))) setError(filesErr)
           }
         }).catch(function (caught) {
           if (!cancelled) setError(errorText(caught))
@@ -1747,6 +2199,44 @@ window.__ModuleLoader__.load({
         })
         return function () { cancelled = true }
       }, [sessionId, tick])
+
+      async function loadDir(dirPath) {
+        const requestSession = sessionIdRef.current
+        if (!requestSession) return
+        const key = String(dirPath || '')
+        setLoadingDirs(function (prev) { return Object.assign({}, prev, { [key]: true }) })
+        try {
+          const payload = await apiGet('api/dsh-ide/dir', { sessionId: requestSession, path: key })
+          if (sessionIdRef.current !== requestSession) return
+          const entries = payload && payload.data && Array.isArray(payload.data.entries) ? payload.data.entries : []
+          setDirEntries(function (prev) { return Object.assign({}, prev, { [key]: entries }) })
+        } catch {
+          // Non-fatal: keep previous state if a directory fails to load.
+        } finally {
+          if (sessionIdRef.current === requestSession) {
+            setLoadingDirs(function (prev) {
+              if (!prev[key]) return prev
+              const next = Object.assign({}, prev)
+              delete next[key]
+              return next
+            })
+          }
+        }
+      }
+
+      function toggleDir(dirPath, forceOpen) {
+        const key = String(dirPath || '')
+        const nextOpen = forceOpen === true ? true : !expandedDirs[key]
+        setExpandedDirs(function (prev) {
+          if (nextOpen) return Object.assign({}, prev, { [key]: true })
+          const next = Object.assign({}, prev)
+          delete next[key]
+          return next
+        })
+        if (nextOpen && !Array.isArray(dirEntries[key])) {
+          void loadDir(key)
+        }
+      }
 
       async function syncOpenTabs() {
         const currentSession = sessionIdRef.current
@@ -1888,6 +2378,7 @@ window.__ModuleLoader__.load({
 
       async function openFile(path, options) {
         setError('')
+        setDefChoices(null)
         const requestSession = sessionId
         const existing = tabs.find(function (tab) { return tab.path === path })
         setActivePath(path)
@@ -1993,6 +2484,7 @@ window.__ModuleLoader__.load({
 
       async function goToDefinition(tab, offset) {
         if (!tab || !sessionId) return
+        setDefChoices(null)
         const requestSession = sessionId
         const hit = symbolAtOffset(tab.text, offset)
         if (!hit) {
@@ -2011,6 +2503,30 @@ window.__ModuleLoader__.load({
         }
 
         const imports = parseImports(tab.text)
+        const lowerTabPath = String(tab.path || '').toLowerCase()
+
+        // 0. MyBatis Mapper <-> XML bidirectional jump:
+        //    - In `*Mapper.java` when cursor is already on the method declaration line -> jump to `*Mapper.xml`
+        //    - In `*Mapper.xml` -> jump to `*Mapper.java`
+        const mbCounterpart = findMyBatisCounterpart(tab.path, tab.text, files)
+        if (mbCounterpart) {
+          const onOwnDecl = lowerTabPath.endsWith('.xml') || findDefinitionLine(tab.text, hit.name, null) === hit.line
+          if (onOwnDecl) {
+            try {
+              const payload = await apiGet('api/dsh-ide/file', { sessionId: requestSession, path: mbCounterpart })
+              if (sessionIdRef.current !== requestSession) return
+              const found = findDefinitionLine(payload.text, hit.name, null)
+              if (found) {
+                void openFile(mbCounterpart, { line: found })
+                showNotice('已跳转到 ' + mbCounterpart + ':' + found)
+                return
+              }
+            } catch {
+              // Fall through to standard resolution.
+            }
+          }
+        }
+
         let importEntry = imports[hit.name] || null
         let lookupName = hit.name
         if (!importEntry && hit.qualifier && imports[hit.qualifier]) {
@@ -2020,8 +2536,53 @@ window.__ModuleLoader__.load({
           lookupName = importEntry.original
         }
 
-        // 1. Imported symbol -> resolve target file and locate definition line.
+        // 1. Imported symbol -> resolve target file (including Go multi-file packages) and locate definition line.
         if (importEntry) {
+          if (importEntry.specifier.startsWith('go:')) {
+            const goFiles = resolveGoPackageFiles(importEntry.specifier, files)
+            if (goFiles.length === 1) {
+              let line = 1
+              try {
+                const payload = await apiGet('api/dsh-ide/file', { sessionId: requestSession, path: goFiles[0] })
+                if (sessionIdRef.current !== requestSession) return
+                const found = findDefinitionLine(payload.text, lookupName, null)
+                if (found) line = found
+              } catch {
+                // Fall back to line 1.
+              }
+              void openFile(goFiles[0], { line: line })
+              showNotice('已跳转到 ' + goFiles[0] + (line > 1 ? ':' + line : ''))
+              return
+            }
+            if (goFiles.length > 1) {
+              const firstSlash = goFiles[0].lastIndexOf('/')
+              const pkgDir = firstSlash === -1 ? '' : goFiles[0].slice(0, firstSlash)
+              const escGo = lookupName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+              const goPat = '(?:func|type|var|const)\\s+' + escGo + '\\b|func\\s*\\([^)]*\\)\\s*' + escGo + '\\b'
+              try {
+                const payload = await apiGet('api/dsh-ide/search', {
+                  sessionId: requestSession,
+                  path: pkgDir || undefined,
+                  include: '*.go',
+                  pattern: goPat,
+                  limit: 10,
+                })
+                if (sessionIdRef.current !== requestSession) return
+                const matches = payload.data && Array.isArray(payload.data.matches) ? payload.data.matches : []
+                const hitGo = matches.find(function (m) { return goFiles.includes(m.path) }) || matches[0]
+                if (hitGo) {
+                  void openFile(hitGo.path, { line: hitGo.line })
+                  showNotice('已跳转到 ' + hitGo.path + ':' + hitGo.line)
+                  return
+                }
+              } catch {
+                // Fall through to opening first package file.
+              }
+              void openFile(goFiles[0], { line: 1 })
+              showNotice('已跳转到 ' + goFiles[0])
+              return
+            }
+          }
           const targetPath = resolveImportPath(tab.path, importEntry.specifier, files)
           if (targetPath) {
             let line = 1
@@ -2039,6 +2600,59 @@ window.__ModuleLoader__.load({
           }
         }
 
+        // 1b. Variable type inference (`userService.getUserById()` -> `UserService.java`) and Java same-package / wildcard class resolution.
+        let inferredType = null
+        let inferredMethod = null
+        if (hit.qualifier && !imports[hit.qualifier]) {
+          inferredType = inferVarType(tab.text, hit.qualifier)
+          if (!inferredType && /^[a-z]/.test(hit.qualifier)) {
+            const pascal = hit.qualifier[0].toUpperCase() + hit.qualifier.slice(1)
+            if (resolveTypeFile(tab.path, pascal, tab.text, files, imports)) inferredType = pascal
+          }
+          inferredMethod = hit.name
+        } else if (/^[A-Z]/.test(hit.name) && (lowerTabPath.endsWith('.java') || lowerTabPath.endsWith('.kt'))) {
+          inferredType = hit.name
+          inferredMethod = hit.name
+        }
+        if (inferredType) {
+          const typePath = resolveTypeFile(tab.path, inferredType, tab.text, files, imports)
+          if (typePath && typePath !== tab.path) {
+            let line = 1
+            try {
+              const payload = await apiGet('api/dsh-ide/file', { sessionId: requestSession, path: typePath })
+              if (sessionIdRef.current !== requestSession) return
+              const found = findDefinitionLine(payload.text, inferredMethod, null)
+              if (found) {
+                line = found
+              } else if (inferredMethod !== inferredType) {
+                // Check 1-hop Java extends/implements parent classes on the resolved target type.
+                const targetImports = parseImports(payload.text)
+                for (const parentType of extractJavaParents(payload.text)) {
+                  const parentPath = resolveTypeFile(typePath, parentType, payload.text, files, targetImports)
+                  if (!parentPath || parentPath === typePath) continue
+                  try {
+                    const pPayload = await apiGet('api/dsh-ide/file', { sessionId: requestSession, path: parentPath })
+                    if (sessionIdRef.current !== requestSession) return
+                    const pLine = findDefinitionLine(pPayload.text, inferredMethod, null)
+                    if (pLine) {
+                      void openFile(parentPath, { line: pLine })
+                      showNotice('已跳转到 ' + parentPath + ':' + pLine)
+                      return
+                    }
+                  } catch {
+                    // Continue checking other parents.
+                  }
+                }
+              }
+            } catch {
+              // Open at line 1 if pre-read fails.
+            }
+            void openFile(typePath, { line: line })
+            showNotice('已跳转到 ' + typePath + (line > 1 ? ':' + line : ''))
+            return
+          }
+        }
+
         // 2. Same-file definition.
         const localLine = findDefinitionLine(tab.text, hit.name, hit.line)
         if (localLine) {
@@ -2047,26 +2661,89 @@ window.__ModuleLoader__.load({
           return
         }
 
-        // 3. Fallback: search workspace for a matching symbol definition.
-        const escaped = hit.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        const defPattern = '(?:function|class|const|let|var|type|interface|enum|def|func)\\s+' + escaped + '\\b|\\b' + escaped + '\\s*:\\s*(?:async\\s+)?function\\b'
-        try {
-          const payload = await apiGet('api/dsh-ide/search', {
-            sessionId: requestSession,
-            pattern: defPattern,
-            case_insensitive: '0',
-            limit: 20,
-          })
-          if (sessionIdRef.current !== requestSession) return
-          const matches = payload.data && Array.isArray(payload.data.matches) ? payload.data.matches : []
-          const chosen = matches.find(function (item) { return item.path !== tab.path || item.line !== hit.line }) || matches[0]
-          if (chosen) {
-            void openFile(chosen.path, { line: chosen.line })
-            showNotice('已跳转到 ' + chosen.path + ':' + chosen.line)
-            return
+        // 2b. Java/Kotlin current-class extends/implements parent lookup (e.g. inherited `this.save(...)`).
+        if ((lowerTabPath.endsWith('.java') || lowerTabPath.endsWith('.kt')) && (!hit.qualifier || hit.qualifier === 'this' || hit.qualifier === 'super')) {
+          for (const parentType of extractJavaParents(tab.text)) {
+            const parentPath = resolveTypeFile(tab.path, parentType, tab.text, files, imports)
+            if (!parentPath || parentPath === tab.path) continue
+            try {
+              const pPayload = await apiGet('api/dsh-ide/file', { sessionId: requestSession, path: parentPath })
+              if (sessionIdRef.current !== requestSession) return
+              const pLine = findDefinitionLine(pPayload.text, hit.name, null)
+              if (pLine) {
+                void openFile(parentPath, { line: pLine })
+                showNotice('已跳转到 ' + parentPath + ':' + pLine)
+                return
+              }
+            } catch {
+              // Continue.
+            }
           }
-        } catch {
-          // Ignore search errors and report not found.
+        }
+
+        // 3. Fallback: search workspace for a matching symbol definition (JS/TS, Java/C#/C++, Go, Rust, Python, SQL, MyBatis XML).
+        // Kept strictly free of nested quantifiers so the regex guard always accepts it.
+        const escaped = hit.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const defPattern = '(?:function|class|const|let|var|type|interface|enum|record|struct|trait|def|fn|func)\\s+' + escaped + '\\b'
+          + '|func\\s*\\([^)]*\\)\\s*' + escaped + '\\b'
+          + '|(?:public|private|protected|static|final|abstract|default|override|async|void|boolean|int|long|double|float|[A-Z][A-Za-z0-9_<>?,.[\\] ]{0,60})\\s+' + escaped + '\\s*\\('
+          + '|\\b' + escaped + '\\s*:\\s*(?:async\\s+)?function\\b'
+          + '|(?:TABLE|VIEW|FUNCTION|PROCEDURE)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[`"\\[]?' + escaped + '\\b'
+          + '|\\bid=["\']' + escaped + '["\']'
+        const isSql = lowerTabPath.endsWith('.sql')
+        const modRoot = inferModuleRoot(tab.path)
+        const stages = []
+        if (lowerTabPath.endsWith('.java')) {
+          if (modRoot) stages.push({ path: modRoot, include: '*.java' })
+          stages.push({ include: '*.java' }, { include: '*.xml' })
+        } else if (lowerTabPath.endsWith('.kt')) {
+          if (modRoot) stages.push({ path: modRoot, include: '*.kt' })
+          stages.push({ include: '*.kt' }, { include: '*.java' }, { include: '*.xml' })
+        } else if (lowerTabPath.endsWith('.go')) {
+          if (modRoot) stages.push({ path: modRoot, include: '*.go' })
+          stages.push({ include: '*.go' })
+        } else if (lowerTabPath.endsWith('.py') || lowerTabPath.endsWith('.pyi')) {
+          if (modRoot) stages.push({ path: modRoot, include: '*.py' })
+          stages.push({ include: '*.py' })
+        } else if (lowerTabPath.endsWith('.rs')) {
+          if (modRoot) stages.push({ path: modRoot, include: '*.rs' })
+          stages.push({ include: '*.rs' })
+        } else if (isSql) {
+          stages.push({ include: '*.sql' }, { include: '*.xml' })
+        } else if (lowerTabPath.endsWith('.xml')) {
+          if (modRoot) stages.push({ path: modRoot, include: '*.java' })
+          stages.push({ include: '*.java' }, { include: '*.xml' })
+        }
+        stages.push({})
+
+        for (const stage of stages) {
+          try {
+            const params = {
+              sessionId: requestSession,
+              pattern: defPattern,
+              case_insensitive: isSql ? '1' : '0',
+              limit: 20,
+            }
+            if (stage.path) params.path = stage.path
+            if (stage.include) params.include = stage.include
+            const payload = await apiGet('api/dsh-ide/search', params)
+            if (sessionIdRef.current !== requestSession) return
+            const rawMatches = payload.data && Array.isArray(payload.data.matches) ? payload.data.matches : []
+            const filtered = rawMatches.filter(function (item) { return item.path !== tab.path || item.line !== hit.line })
+            const ranked = rankDefMatches(filtered, tab.path, hit.qualifier)
+            if (ranked.length === 1) {
+              void openFile(ranked[0].path, { line: ranked[0].line })
+              showNotice('已跳转到 ' + ranked[0].path + ':' + ranked[0].line)
+              return
+            }
+            if (ranked.length > 1) {
+              setDefChoices({ symbol: hit.name, items: ranked.slice(0, 10) })
+              showNotice('找到 ' + ranked.length + ' 处定义，请在上方选择')
+              return
+            }
+          } catch {
+            // Try next stage.
+          }
         }
         showNotice('未找到 ' + hit.name + ' 的定义')
       }
@@ -2609,6 +3286,15 @@ window.__ModuleLoader__.load({
             onViewDiff: viewFileDiff,
             onCopyRef: function (ref) { showNotice('已复制 ' + ref) },
             onGoToDefinition: function (tab, offset) { void goToDefinition(tab, offset) },
+            defChoices: defChoices,
+            onPickDefChoice: function (item) {
+              setDefChoices(null)
+              if (item && item.path) {
+                void openFile(item.path, { line: item.line })
+                showNotice('已跳转到 ' + item.path + ':' + item.line)
+              }
+            },
+            onCloseDefChoices: function () { setDefChoices(null) },
             onRename: renameTab,
             onDelete: deleteTab,
             onChange: updateTabText,
@@ -2824,6 +3510,11 @@ window.__ModuleLoader__.load({
             activity === 'files'
               ? h(FileExplorer, {
                 files: files,
+                truncated: filesTruncated,
+                dirEntries: dirEntries,
+                expandedDirs: expandedDirs,
+                loadingDirs: loadingDirs,
+                onToggleDir: toggleDir,
                 loading: filesLoading,
                 activePath: activePath,
                 onOpen: function (path) { void openFile(path) },
@@ -2988,16 +3679,17 @@ window.__ModuleLoader__.load({
       '.dsh-ide-kit-editor-body{flex:1;min-height:0;display:flex;overflow:hidden;background:var(--dsw-alias-bg-base)}',
       '.dsh-ide-kit-gutter{margin:0;padding:8px 6px 8px 10px;min-width:40px;text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border-right:1px solid var(--dsw-alias-border-l1);overflow:hidden;user-select:none;flex:none;opacity:.7}',
       '.dsh-ide-kit-code-stage{position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base)}',
-      '.dsh-ide-kit-highlight{position:absolute;inset:0;margin:0;padding:8px 12px;pointer-events:none;overflow:hidden;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;tab-size:2;white-space:pre;color:var(--dsw-alias-label-primary)}',
+      '.dsh-ide-kit-highlight{position:absolute;inset:0;margin:0;padding:8px 28px 28px 12px;pointer-events:none;overflow:hidden;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;tab-size:2;white-space:pre;color:var(--dsw-alias-label-primary)}',
       '.dsh-ide-kit-code{position:relative;width:100%;height:100%;margin:0;border:0;outline:none;resize:none;padding:8px 12px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;tab-size:2;white-space:pre;overflow:auto}',
       '.dsh-ide-kit-code-overlay{background:transparent;color:transparent;-webkit-text-fill-color:transparent;caret-color:var(--dsw-alias-label-primary)}',
       '.dsh-ide-kit-code-overlay::selection{background:rgba(100,150,255,.28)}',
       '.dsh-ide-kit-code-wrap{white-space:pre-wrap;word-break:break-word}',
       '.dsh-ide-kit-tok-kw{color:var(--dsw-alias-brand-primary)}',
+      '.dsh-ide-kit-tok-type{color:var(--dsw-alias-state-warn-primary)}',
       '.dsh-ide-kit-tok-str{color:var(--dsw-alias-state-success-primary)}',
       '.dsh-ide-kit-tok-num{color:var(--dsw-alias-state-warn-primary)}',
       '.dsh-ide-kit-tok-cmt{color:var(--dsw-alias-label-secondary);opacity:.75;font-style:italic}',
-      '.dsh-ide-kit-tok-attr{color:var(--dsw-alias-brand-primary);opacity:.85}',
+      '.dsh-ide-kit-tok-attr{color:var(--dsw-alias-brand-primary);opacity:.82}',
       '.dsh-ide-kit-md-preview{flex:1;min-height:0;overflow:auto;padding:16px 20px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.7}',
       '.dsh-ide-kit-md-h{margin:16px 0 8px;font-weight:600;line-height:1.35;color:var(--dsw-alias-label-primary)}',
       '.dsh-ide-kit-md-h:first-child{margin-top:0}',
@@ -3025,7 +3717,17 @@ window.__ModuleLoader__.load({
       '.dsh-ide-kit-find-bar{display:flex;align-items:center;gap:4px;padding:4px 10px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}',
       '.dsh-ide-kit-find-input{flex:1;min-width:80px;font-size:11px;padding:3px 7px}',
       '.dsh-ide-kit-find-count{font-size:11px;color:var(--dsw-alias-label-secondary);min-width:38px;text-align:center}',
+      '.dsh-ide-kit-def-picker{border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);font-size:11px}',
+      '.dsh-ide-kit-def-picker-head{display:flex;align-items:center;justify-content:space-between;padding:4px 10px;color:var(--dsw-alias-label-secondary);border-bottom:1px solid var(--dsw-alias-border-l1)}',
+      '.dsh-ide-kit-def-picker-list{max-height:160px;overflow:auto;display:flex;flex-direction:column}',
+      '.dsh-ide-kit-def-picker-row{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;padding:4px 10px;cursor:pointer;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}',
+      '.dsh-ide-kit-def-picker-row:hover{background:var(--dsw-alias-bg-layer-2)}',
+      '.dsh-ide-kit-def-picker-path{color:var(--dsw-alias-brand-primary);flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dsh-ide-kit-def-picker-code{flex:1;min-width:0;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.dsh-ide-kit-side-add{font-size:15px;line-height:1;padding:1px 5px;font-weight:600}',
+      '.dsh-ide-kit-tree-ignored{opacity:.52}',
+      '.dsh-ide-kit-tree-loading{font-size:11px;color:var(--dsw-alias-label-secondary);padding:3px 8px}',
+      '.dsh-ide-kit-tree-hint{padding:4px 10px;font-size:11px;color:var(--dsw-alias-state-warn-primary);border-bottom:1px solid var(--dsw-alias-border-l1)}',
       '.dsh-ide-kit-create-row{display:flex;gap:4px;padding:3px 8px 5px}',
       '.dsh-ide-kit-create-row .dsh-ide-kit-input{flex:1;min-width:0;font-size:11px;padding:3px 6px}',
       '.dsh-ide-kit-tree-dir-wrap{display:flex;align-items:center;min-width:0}',

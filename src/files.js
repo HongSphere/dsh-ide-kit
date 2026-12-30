@@ -19,6 +19,29 @@ export const MAX_SCAN_DEPTH = 64
 /** Longest line the read and search tools render in full. */
 export const MAX_LINE_LENGTH = 1000
 
+/** Heavy dependency/build/cache directories skipped during fallback walks and ignored-file listings. */
+export const HEAVY_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'target',
+  'build',
+  'dist',
+  '.gradle',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.next',
+  '.nuxt',
+  '.vite',
+  '.turbo',
+  '.svelte-kit',
+  '.cache',
+  '.parcel-cache',
+  '.angular',
+  '.pnpm-store',
+  'coverage',
+])
+
 /**
  * @param {unknown} value - candidate path.
  * @param {string} [what] - parameter name for messages.
@@ -237,7 +260,7 @@ export async function walkFiles(platform, { root, signal, maxEntries = MAX_SCAN_
       if (scanned > maxEntries) return { files, scanned, truncated: true }
       const rel = current.rel === '' ? entry.name : `${current.rel}/${entry.name}`
       if (entry.type === 'directory') {
-        if (entry.name === '.git') continue
+        if (HEAVY_SKIP_DIRS.has(entry.name)) continue
         stack.push({ target: entry.target, rel, depth: current.depth + 1 })
       } else if (entry.type === 'file') {
         files.push({ rel, target: entry.target, size: entry.size })

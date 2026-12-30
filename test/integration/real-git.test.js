@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath, sep } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -146,8 +146,8 @@ function nodeSubprocess() {
  */
 function nodeFs() {
   return {
-    async resolve(path) {
-      const absolute = resolvePath(path)
+    async resolve(path, options) {
+      const absolute = options?.cwd ? resolvePath(options.cwd, path) : resolvePath(path)
       let key = absolute
       try {
         key = realpathSync(absolute)
@@ -155,6 +155,27 @@ function nodeFs() {
         // An absent path keeps its resolved spelling.
       }
       return { targetKey: key, displayPath: absolute }
+    },
+    processPath(target) {
+      return target.targetKey
+    },
+    async listDir(target) {
+      const names = readdirSync(target.targetKey)
+      return names.map(name => {
+        const full = join(target.targetKey, name)
+        const info = statSync(full)
+        let key = full
+        try {
+          key = realpathSync(full)
+        } catch {
+          // keep full
+        }
+        return {
+          name,
+          type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
+          target: { targetKey: key, displayPath: full },
+        }
+      })
     },
     async stat(target) {
       try {
@@ -605,8 +626,11 @@ test('log tells an unknown ref apart from a repository with no commits', { skip 
 
 test('find drops deleted index entries and can include ignored files', { skip }, async () => {
   const dir = makeRepo()
-  writeFileSync(join(dir, '.gitignore'), 'ignored.log\n')
+  writeFileSync(join(dir, '.gitignore'), 'ignored.log\n.env.local\nnode_modules/\n')
   writeFileSync(join(dir, 'ignored.log'), 'log\n')
+  writeFileSync(join(dir, '.env.local'), 'VITE_API=http://localhost\n')
+  mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true })
+  writeFileSync(join(dir, 'node_modules', 'pkg', 'index.js'), 'export default 1\n')
   git(['add', '.gitignore'], dir)
   git(['commit', '-q', '-m', 'ignore rule'], dir)
   rmSync(join(dir, 'a.txt'))
@@ -617,6 +641,12 @@ test('find drops deleted index entries and can include ignored files', { skip },
   const listed = await find.execute({ pattern: '*' }, exec())
   assert.ok(!listed.data.files.includes('a.txt'), 'a deleted file must not be listed')
   assert.ok(listed.data.files.includes('.gitignore'))
+  assert.ok(!listed.data.files.includes('.env.local'))
+
+  const allWithIgnored = await find.execute({ pattern: '**', include_ignored: true }, exec())
+  assert.ok(allWithIgnored.data.files.includes('.env.local'))
+  assert.ok(allWithIgnored.data.files.includes('ignored.log'))
+  assert.ok(!allWithIgnored.data.files.includes('node_modules/pkg/index.js'))
 
   const hidden = await find.execute({ pattern: '*.log' }, exec())
   assert.deepEqual(hidden.data.files, [])
@@ -670,4 +700,41 @@ test('ui-routes scopes subdirectory status and diff to workspace-relative paths 
   assert.match(diff.patch, /inside\.txt/)
   assert.match(diff.patch, /\+inside changed/)
   assert.ok(!diff.patch.includes('outside changed'), 'subdirectory diff must not leak changes outside workspace')
+})
+
+test('ui-routes dir lists workspace root lazily and marks git-ignored entries against real git', { skip }, async () => {
+  const dir = makeRepo()
+  writeFileSync(join(dir, '.gitignore'), '.env.local\nnode_modules/\n本地配置.yml\n')
+  writeFileSync(join(dir, '.env.local'), 'PORT=3000\n')
+  writeFileSync(join(dir, '本地配置.yml'), 'port: 8080\n')
+  mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true })
+  writeFileSync(join(dir, 'node_modules', 'pkg', 'index.js'), 'export default 1\n')
+  mkdirSync(join(dir, 'src'), { recursive: true })
+  writeFileSync(join(dir, 'src', 'index.ts'), 'export const x = 1\n')
+  git(['add', '.gitignore', 'src/index.ts'], dir)
+  git(['commit', '-q', '-m', 'add gitignore and src'], dir)
+
+  const { tools, platform, runner } = writeToolsFor(dir)
+  const session = { id: 'dir-session' }
+  const uiPlatform = {
+    ...platform,
+    ctx: { get: name => (name === 'sessions' ? { get: id => (id === session.id ? session : undefined) } : undefined) },
+  }
+  const handlers = createUiHandlers({ platform: uiPlatform, runner, definitions: tools })
+
+  const rootRes = await (await handlers.dir(new Request('http://x/api/dsh-ide/dir?sessionId=dir-session'))).json()
+  assert.equal(rootRes.ok, true)
+  const byName = Object.fromEntries(rootRes.data.entries.map(e => [e.name, e]))
+  assert.equal(byName['.git'], undefined)
+  assert.equal(byName.node_modules.type, 'directory')
+  assert.equal(byName.node_modules.ignored, true)
+  assert.equal(byName.src.type, 'directory')
+  assert.equal(byName.src.ignored, false)
+  assert.equal(byName['.env.local'].type, 'file')
+  assert.equal(byName['.env.local'].ignored, true)
+  assert.equal(byName['本地配置.yml'].type, 'file')
+  assert.equal(byName['本地配置.yml'].ignored, true)
+
+  const srcRes = await (await handlers.dir(new Request('http://x/api/dsh-ide/dir?sessionId=dir-session&path=src'))).json()
+  assert.deepEqual(srcRes.data.entries.map(e => e.path), ['src/index.ts'])
 })

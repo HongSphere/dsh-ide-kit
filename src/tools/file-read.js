@@ -10,6 +10,7 @@
 
 import { IDE_CODES, IdeError, ideError } from '../errors.js'
 import {
+  HEAVY_SKIP_DIRS,
   MAX_FILE_BYTES,
   MAX_LINE_LENGTH,
   globToRegExp,
@@ -55,12 +56,12 @@ const FIND_SCHEMA = {
     include_ignored: {
       type: 'boolean',
       default: false,
-      description: 'In a Git repository, also list files that ignore rules exclude.',
+      description: 'In a Git repository, also list files that ignore rules exclude (still skipping heavy dependency/build directories such as node_modules and target).',
     },
     limit: {
       type: 'integer',
       minimum: 1,
-      maximum: 1000,
+      maximum: 20000,
       default: 200,
       description: 'Maximum number of paths to return.',
     },
@@ -108,7 +109,7 @@ const SEARCH_SCHEMA = {
     include_ignored: {
       type: 'boolean',
       default: false,
-      description: 'In a Git repository, also search files that ignore rules exclude.',
+      description: 'In a Git repository, also search files that ignore rules exclude (still skipping heavy dependency/build directories such as node_modules and target).',
     },
   },
 }
@@ -168,7 +169,7 @@ async function resolveSearchRoot(platform, { workspace, path, signal }) {
   if (path === undefined) {
     return { target: await platform.fs.resolve(workspace, { signal }), rel: '', isFile: false }
   }
-  if (typeof path !== 'string' || path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)) {
+  if (typeof path !== 'string' || path.startsWith('/') || path.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(path)) {
     throw ideError(IDE_CODES.INVALID_ARGUMENT, 'path must be relative to the session workspace')
   }
   const resolved = await resolveInWorkspace(platform, { workspace, path, signal })
@@ -194,7 +195,10 @@ async function listCandidates({ platform, runner, workspace, root, signal, inclu
   if (root.isFile === true) {
     return { paths: [root.rel], source: 'path', truncated: false }
   }
-  const argv = ['ls-files', '-z', '--cached', '--others', ...includeIgnored ? [] : ['--exclude-standard']]
+  const heavyExcludes = [...HEAVY_SKIP_DIRS]
+    .filter(dir => dir !== '.git')
+    .map(dir => `--exclude=${dir}/`)
+  const argv = ['ls-files', '-z', '--cached', '--others', ...includeIgnored ? heavyExcludes : ['--exclude-standard']]
   let result
   try {
     result = await runner.run(gitArgv(argv), { cwd: workspace, signal })

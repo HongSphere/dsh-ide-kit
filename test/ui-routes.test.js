@@ -266,7 +266,7 @@ test('file explorer, file read, file write and search handlers are wired to the 
 
   const files = await (await handlers.files(new Request('http://x/api/dsh-ide/files?sessionId=session-1'))).json()
   assert.deepEqual(files.data.files, ['a.txt', 'src/b.js'])
-  assert.deepEqual(tools.calls[0].args, { pattern: '**', limit: 1000 })
+  assert.deepEqual(tools.calls[0].args, { pattern: '**', limit: 20000 })
 
   const file = await (await handlers.file(new Request('http://x/api/dsh-ide/file?sessionId=session-1&path=a.txt'))).json()
   assert.equal(file.text, 'needle\n')
@@ -291,6 +291,74 @@ test('file explorer, file read, file write and search handlers are wired to the 
   )
   await assert.rejects(
     () => handlers.search(new Request('http://x/api/dsh-ide/search?sessionId=session-1')),
+    error => error.code === IDE_CODES.INVALID_ARGUMENT,
+  )
+})
+
+test('dir handler lists one directory level, hides .git and non-file/dir entries, marks git-ignored entries and blocks escapes', async () => {
+  const fs = memoryFs({
+    '/repo/.git/HEAD': 'ref: refs/heads/main\n',
+    '/repo/.env': 'PORT=8080\n',
+    '/repo/README.md': '# hi\n',
+    '/repo/src/Main.java': 'class Main {}\n',
+    '/repo/node_modules/pkg/index.js': 'module.exports = 1\n',
+  })
+  const baseListDir = fs.listDir
+  const listDirSignals = []
+  fs.listDir = async (target, signal) => {
+    listDirSignals.push(signal)
+    const list = await baseListDir(target)
+    if (target.targetKey === '/repo') {
+      return [...list, { name: 'broken.sock', type: 'other', target: { targetKey: '/repo/broken.sock', displayPath: '/repo/broken.sock' } }]
+    }
+    return list
+  }
+  const sessions = new Map([['session-1', session]])
+  const platform = {
+    ctx: { get: name => (name === 'sessions' ? { get: id => sessions.get(id) } : undefined) },
+    fs,
+    workingDirectory: { get: () => '/repo' },
+  }
+  const runnerCalls = []
+  const runner = {
+    async run(args) {
+      runnerCalls.push(args)
+      if (args.includes('check-ignore')) {
+        return { code: 0, stdout: '.env\nnode_modules/\n', stderr: '', truncated: false }
+      }
+      return { code: 1, stdout: '', stderr: '', truncated: false }
+    },
+    async runOk() { throw new Error('unused') },
+  }
+  const handlers = createUiHandlers({ platform, runner, definitions: [] })
+
+  const rootReq = new Request('http://x/api/dsh-ide/dir?sessionId=session-1')
+  const rootRes = await (await handlers.dir(rootReq)).json()
+  assert.equal(rootRes.ok, true)
+  assert.equal(listDirSignals[0], rootReq.signal, 'fs.listDir must receive AbortSignal directly as 2nd argument')
+  assert.ok(runnerCalls[0].includes('core.quotePath=false'), 'git check-ignore must disable core.quotePath')
+  assert.equal(rootRes.data.path, '')
+  assert.deepEqual(
+    rootRes.data.entries.map(e => [e.name, e.type, e.ignored]),
+    [
+      ['node_modules', 'directory', true],
+      ['src', 'directory', false],
+      ['.env', 'file', true],
+      ['README.md', 'file', false],
+    ],
+  )
+
+  const subRes = await (await handlers.dir(new Request('http://x/api/dsh-ide/dir?sessionId=session-1&path=src'))).json()
+  assert.equal(subRes.ok, true)
+  assert.equal(subRes.data.path, 'src')
+  assert.deepEqual(subRes.data.entries.map(e => e.path), ['src/Main.java'])
+
+  await assert.rejects(
+    () => handlers.dir(new Request('http://x/api/dsh-ide/dir?sessionId=session-1&path=../outside')),
+    error => error.code === IDE_CODES.PATH_OUTSIDE_WORKSPACE,
+  )
+  await assert.rejects(
+    () => handlers.dir(new Request('http://x/api/dsh-ide/dir?sessionId=session-1&path=/etc')),
     error => error.code === IDE_CODES.INVALID_ARGUMENT,
   )
 })
@@ -328,12 +396,13 @@ test('registerUiRoutes mounts every panel route through the optional connection 
   registerUiRoutes(ctx, { platform, runner: { async runOk() { throw new Error('unused') } }, definitions: [] })
 
   assert.deepEqual(injected, ['connection'])
-  assert.equal(effects, 15)
+  assert.equal(effects, 16)
   assert.deepEqual(
     routes.map(route => `${route.methods.join(',')} ${route.path}`),
     [
       `GET ${UI_ROUTE_PREFIX}/status`,
       `GET ${UI_ROUTE_PREFIX}/branches`,
+      `GET ${UI_ROUTE_PREFIX}/dir`,
       `GET ${UI_ROUTE_PREFIX}/files`,
       `GET ${UI_ROUTE_PREFIX}/file`,
       `POST ${UI_ROUTE_PREFIX}/file-write`,

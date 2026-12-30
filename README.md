@@ -16,21 +16,25 @@ Open the **IDE** card on the right Sidebar's start ("开始") page, beside 工�
 session's workspace (and automatically reconnects if the session is still
 activating after a Harness restart):
 
-- **Explorer**: workspace file tree with real-time path filtering, hover `+`
-  inline file creation inside any folder, top `+` pre-filled with the active
-  file's directory, and one-click file creation when a filter has no match.
-  Works even when the workspace is not a Git repository.
+- **Explorer**: VS Code-style per-directory lazy-loaded file tree (no file-count
+  truncation when browsing, and git-ignored files/folders like `.env`,
+  `application-local.yml`, `node_modules` or `target` stay natively visible and
+  dimmed without scanning unexpanded directories), real-time path filtering,
+  hover `+` inline file creation inside any folder, top `+` pre-filled with the
+  active file's directory, and one-click file creation when a filter has no
+  match. Works even when the workspace is not a Git repository.
 - **Editor**: in-place editing with line numbers, lightweight zero-dependency
   syntax highlighting (covering JS/TS, Python, Go, Rust, Java, C/C++, Ruby, PHP,
-  Shell, SQL, YAML, TOML/INI/`.env`, `Dockerfile`, `Makefile`, HTML/CSS/JSON and
-  Markdown; automatically adapting to Harness light/dark themes and falling back
-  on files >80 KB or wrapped mode), built-in safe **Markdown Preview** toggle
-  (headings, tables, lists, task lists, blockquotes and highlighted code fences),
-  word-wrap toggle, in-file search (`Ctrl/Cmd+F`), go-to-definition
-  (`Cmd/Ctrl+Click`, `F12`, or toolbar button for relative/`@/` imports,
-  ES/CommonJS/Python symbols and workspace fallback), one-click **Copy ref**
-  (`path:line` or `path:start-end` for pasting into the agent chat), quick
-  **View Diff**, rename/delete, and version-guarded save (`Ctrl/Cmd+S`).
+  Shell, SQL/MyBatis, YAML, TOML/INI/`.env`, `Dockerfile`, `Makefile`,
+  HTML/CSS/JSON and Markdown; automatically adapting to Harness light/dark
+  themes and falling back on files >200 KB or wrapped mode), built-in safe
+  **Markdown Preview** toggle (headings, tables, lists, task lists, blockquotes
+  and highlighted code fences), word-wrap toggle, in-file search (`Ctrl/Cmd+F`),
+  go-to-definition (`Cmd/Ctrl+Click`, `F12`, or toolbar button for JS/TS,
+  Java/Kotlin, Go, Python, Rust, SQL and MyBatis imports/symbols with workspace
+  fallback), one-click **Copy ref** (`path:line` or `path:start-end` for pasting
+  into the agent chat), quick **View Diff**, rename/delete, and version-guarded
+  save (`Ctrl/Cmd+S`).
 - **Agent Sync**: refreshing, re-opening a clean tab, or refocusing the window
   automatically syncs unmodified open tabs with edits made by the agent; tabs
   with unsaved local edits are preserved and flagged with a banner to compare
@@ -98,7 +102,7 @@ The bundle declares `engines.dsh: "^0.4.0-rc.2"`.
 All panel operations go through authenticated same-origin Host routes scoped to
 the active `sessionId`:
 
-- Read: `GET /status`, `/branches`, `/files`, `/file`, `/search`, `/log`, `/diff`
+- Read: `GET /status`, `/branches`, `/dir`, `/files`, `/file`, `/search`, `/log`, `/diff`
 - Write: `POST /file-write`, `/file-move`, `/file-delete`, `/stage`, `/discard`,
   `/commit`, `/branch`, `/merge`
 
@@ -116,9 +120,9 @@ Optional keys in `cordis.patch.yml`:
 
 - Requires `git` on the machine for Git views; without `git` (or outside a Git
   repository), Explorer, Search and Editor still work via a bounded directory
-  walk (up to 1000 files).
+  walk (up to 20000 files, skipping heavy build/dependency directories).
 - Files of 4 MiB or more are not read or searched; syntax highlighting
-  automatically falls back to plain text above 80 KB.
+  automatically falls back to plain text above 200 KB.
 - Search scans at most 2000 files, returns up to 200 matches, skips lines longer
   than 8192 characters, and rejects exponential-backtracking regexes.
 - Declared Harness services: `fs`, `workingDirectory`, `subprocess`.

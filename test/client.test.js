@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import vm from 'node:vm'
 
+import { hasNestedQuantifier } from '../src/regex-guard.js'
+
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 function loadModule(extra) {
@@ -985,7 +987,7 @@ test('stage updates status in place without re-fetching files or log, and shows 
 })
 
 test('formatLineRef and tokenizeCode produce expected line refs and syntax tokens', () => {
-  const start = source.indexOf('const HIGHLIGHT_MAX_CHARS = 80000')
+  const start = source.indexOf('const HIGHLIGHT_MAX_CHARS =')
   const end = source.indexOf('    // ── editor', start)
   assert.ok(start > 0 && end > start)
   const sandbox = {
@@ -1006,21 +1008,35 @@ test('formatLineRef and tokenizeCode produce expected line refs and syntax token
   assert.ok(tokens.some(node => node && node.props && node.props.className === 'dsh-ide-kit-tok-num' && node.children[0] === '42'))
   assert.ok(tokens.some(node => node && node.props && node.props.className === 'dsh-ide-kit-tok-cmt' && node.children[0] === '// hi'))
   assert.equal(sandbox.tokenizeCode('notes.txt', 'plain text'), null)
-  assert.equal(sandbox.tokenizeCode('big.js', 'a'.repeat(80001)), null)
+  assert.equal(sandbox.tokenizeCode('big.js', 'a'.repeat(200001)), null)
 
-  // Backend config/infra files (Dockerfile, .env, .toml, .rb, .php) are highlighted.
+  // Enhanced SQL highlighting: keywords, types, built-in functions, backticks, MyBatis/named params and # comments.
+  const sqlTokens = sandbox.tokenizeCode(
+    'schema.sql',
+    'CREATE TABLE `users` (id BIGINT, name VARCHAR(64));\nSELECT COUNT(id), COALESCE(name, \'x\') FROM `users` WHERE id = #{userId} AND code = :code # mysql comment\n',
+  )
+  assert.ok(sqlTokens.some(n => n && n.props && n.props.className === 'dsh-ide-kit-tok-kw' && n.children[0] === 'SELECT'))
+  assert.ok(sqlTokens.some(n => n && n.props && n.props.className === 'dsh-ide-kit-tok-type' && n.children[0] === 'BIGINT'))
+  assert.ok(sqlTokens.some(n => n && n.props && n.props.className === 'dsh-ide-kit-tok-type' && n.children[0] === 'COUNT'))
+  assert.ok(sqlTokens.some(n => n && n.props && n.props.className === 'dsh-ide-kit-tok-attr' && n.children[0] === '#{userId}'))
+  assert.ok(sqlTokens.some(n => n && n.props && n.props.className === 'dsh-ide-kit-tok-attr' && n.children[0] === ':code'))
+  assert.ok(sqlTokens.some(n => n && n.props && n.props.className === 'dsh-ide-kit-tok-cmt' && n.children[0] === '# mysql comment'))
+
+  // Backend config/infra files (Dockerfile, .env, .toml, .rb, .php, Java annotations) are highlighted.
   const dockerTokens = sandbox.tokenizeCode('deploy/Dockerfile', 'FROM node:22\n# comment\nRUN npm ci\n')
   assert.ok(dockerTokens && dockerTokens.some(node => node && node.props && node.props.className === 'dsh-ide-kit-tok-kw' && node.children[0] === 'FROM'))
   const envTokens = sandbox.tokenizeCode('.env.local', 'PORT=3000\n# secret\n')
   assert.ok(envTokens && envTokens.some(node => node && node.props && node.props.className === 'dsh-ide-kit-tok-attr' && node.children[0] === 'PORT'))
   const rbTokens = sandbox.tokenizeCode('app.rb', 'def greet\n  true\nend\n')
   assert.ok(rbTokens && rbTokens.some(node => node && node.props && node.props.className === 'dsh-ide-kit-tok-kw' && node.children[0] === 'def'))
+  const javaTokens = sandbox.tokenizeCode('UserService.java', '@Service\npublic class UserService {}\n')
+  assert.ok(javaTokens && javaTokens.some(node => node && node.props && node.props.className === 'dsh-ide-kit-tok-attr' && node.children[0] === '@Service'))
 })
 
 test('renderMarkdown safely renders headings, tables, code blocks and strips unsafe links', () => {
   const baseStart = source.indexOf('function basename(path) {')
   const baseEnd = source.indexOf('function shortRepoLabel(path) {', baseStart)
-  const start = source.indexOf('const HIGHLIGHT_MAX_CHARS = 80000')
+  const start = source.indexOf('const HIGHLIGHT_MAX_CHARS =')
   const end = source.indexOf('    // ── editor', start)
   assert.ok(baseStart > 0 && start > 0 && end > start)
   const sandbox = {
@@ -1063,15 +1079,27 @@ test('renderMarkdown safely renders headings, tables, code blocks and strips uns
 })
 
 test('go-to-definition resolves relative imports, aliases, namespace methods and definition lines', () => {
-  const start = source.indexOf('const HIGHLIGHT_MAX_CHARS = 80000')
+  const start = source.indexOf('const HIGHLIGHT_MAX_CHARS =')
   const end = source.indexOf('    // ── editor', start)
   assert.ok(start > 0 && end > start)
   const sandbox = {
     h(type, props, ...children) { return { type, props, children } },
+    basename(p) {
+      const normalized = String(p || '').replace(/\\/g, '/')
+      const slash = normalized.lastIndexOf('/')
+      return slash === -1 ? normalized : normalized.slice(slash + 1)
+    },
   }
   vm.runInNewContext(
     source.slice(start, end)
       + '\nthis.resolveImportPath = resolveImportPath;'
+      + '\nthis.resolveGoPackageFiles = resolveGoPackageFiles;'
+      + '\nthis.inferVarType = inferVarType;'
+      + '\nthis.resolveTypeFile = resolveTypeFile;'
+      + '\nthis.extractJavaParents = extractJavaParents;'
+      + '\nthis.findMyBatisCounterpart = findMyBatisCounterpart;'
+      + '\nthis.inferModuleRoot = inferModuleRoot;'
+      + '\nthis.rankDefMatches = rankDefMatches;'
       + '\nthis.parseImports = parseImports;'
       + '\nthis.symbolAtOffset = symbolAtOffset;'
       + '\nthis.findDefinitionLine = findDefinitionLine;',
@@ -1108,6 +1136,91 @@ test('go-to-definition resolves relative imports, aliases, namespace methods and
   const targetSource = 'const a = 1\nexport async function bar(x) {\n  return x\n}\n'
   assert.equal(sandbox.findDefinitionLine(targetSource, 'bar', null), 2)
   assert.equal(sandbox.findDefinitionLine(targetSource, 'bar', 2), null)
+
+  // Backend imports & method definitions: Java, Go, Rust, Python, SQL, MyBatis XML.
+  const backendFiles = [
+    'src/main/java/com/example/service/UserService.java',
+    'internal/user/service.go',
+    'app/services/order.py',
+  ]
+  const javaImports = sandbox.parseImports('import com.example.service.UserService;\n')
+  assert.equal(
+    sandbox.resolveImportPath('src/main/java/com/example/App.java', javaImports.UserService.specifier, backendFiles),
+    'src/main/java/com/example/service/UserService.java',
+  )
+  const goImports = sandbox.parseImports('import (\n  u "myproj/internal/user"\n)\n')
+  assert.equal(
+    sandbox.resolveImportPath('cmd/main.go', goImports.u.specifier, backendFiles),
+    'internal/user/service.go',
+  )
+  const pyImports = sandbox.parseImports('from app.services.order import create_order as mk\n')
+  assert.equal(
+    sandbox.resolveImportPath('app/main.py', pyImports.mk.specifier, backendFiles),
+    'app/services/order.py',
+  )
+
+  assert.equal(sandbox.findDefinitionLine('public class UserService {\n  public User getUserById(Long id) {\n    return null;\n  }\n}\n', 'getUserById', null), 2)
+  assert.equal(sandbox.findDefinitionLine('public interface UserMapper {\n  Map<String, Object> queryByName(String name);\n}\n', 'queryByName', null), 2)
+  assert.equal(sandbox.findDefinitionLine('public class Util {\n  public static final List<String> parseIds(String raw) { return null; }\n}\n', 'parseIds', null), 2)
+  assert.equal(sandbox.findDefinitionLine('package user\nfunc (s *Service) GetUser(id int) error {\n  return nil\n}\n', 'GetUser', null), 2)
+  assert.equal(sandbox.findDefinitionLine('pub async fn handle_req() {}\n', 'handle_req', null), 1)
+  assert.equal(sandbox.findDefinitionLine('-- schema\nCREATE TABLE IF NOT EXISTS `users` (id BIGINT);\n', 'users', null), 2)
+  assert.equal(sandbox.findDefinitionLine('<mapper>\n  <select id="findUserById">SELECT * FROM users</select>\n</mapper>\n', 'findUserById', null), 2)
+
+  // Variable type inference, Java same-package / wildcard imports, and Go multi-file packages.
+  const javaCtrl = 'import com.example.service.*;\npublic class UserController {\n  @Autowired\n  private UserService userService;\n  void run() { userService.getUserById(1L); }\n}\n'
+  assert.equal(sandbox.inferVarType(javaCtrl, 'userService'), 'UserService')
+  assert.equal(
+    sandbox.resolveTypeFile('src/main/java/com/example/web/UserController.java', 'UserService', javaCtrl, backendFiles, {}),
+    'src/main/java/com/example/service/UserService.java',
+  )
+  const samePkgFiles = ['src/main/java/com/example/service/OrderService.java', 'src/main/java/com/example/service/UserService.java']
+  assert.equal(
+    sandbox.resolveTypeFile('src/main/java/com/example/service/OrderService.java', 'UserService', 'package com.example.service;\n', samePkgFiles, {}),
+    'src/main/java/com/example/service/UserService.java',
+  )
+  const multiGoFiles = ['internal/user/auth.go', 'internal/user/service.go', 'internal/user/service_test.go', 'internal/user/sub/extra.go']
+  assert.deepEqual(
+    [...sandbox.resolveGoPackageFiles('go:myproj/internal/user', multiGoFiles)],
+    ['internal/user/auth.go', 'internal/user/service.go'],
+  )
+
+  // Java inheritance extraction, MyBatis Mapper <-> XML counterpart, module root & match ranking.
+  assert.deepEqual(
+    [...sandbox.extractJavaParents('public class UserServiceImpl extends BaseService<User> implements UserService, Auditable {\n}')],
+    ['BaseService', 'UserService', 'Auditable'],
+  )
+  const mbFiles = [
+    'order-service/src/main/java/com/example/mapper/UserMapper.java',
+    'order-service/src/main/resources/mapper/UserMapper.xml',
+  ]
+  assert.equal(
+    sandbox.findMyBatisCounterpart(mbFiles[0], 'public interface UserMapper {}', mbFiles),
+    mbFiles[1],
+  )
+  assert.equal(
+    sandbox.findMyBatisCounterpart(mbFiles[1], '<mapper namespace="com.example.mapper.UserMapper"></mapper>', mbFiles),
+    mbFiles[0],
+  )
+  assert.equal(sandbox.inferModuleRoot('order-service/src/main/java/com/example/OrderApp.java'), 'order-service')
+  const ranked = sandbox.rankDefMatches([
+    { path: 'other-service/src/test/java/UserServiceTest.java', line: 10, text: 'void save()' },
+    { path: 'order-service/src/main/java/com/example/UserServiceImpl.java', line: 22, text: 'public void save()' },
+    { path: 'other-service/src/main/java/com/example/OrderService.java', line: 8, text: 'public void save()' },
+  ], 'order-service/src/main/java/com/example/UserController.java', 'userService')
+  assert.equal(ranked[0].path, 'order-service/src/main/java/com/example/UserServiceImpl.java')
+  assert.equal(ranked[ranked.length - 1].path, 'other-service/src/test/java/UserServiceTest.java')
+
+  // Verify the workspace fallback regexes stay accepted by the regex guard.
+  const defPattern = '(?:function|class|const|let|var|type|interface|enum|record|struct|trait|def|fn|func)\\s+getUserById\\b'
+    + '|func\\s*\\([^)]*\\)\\s*getUserById\\b'
+    + '|(?:public|private|protected|static|final|abstract|default|override|async|void|boolean|int|long|double|float|[A-Z][A-Za-z0-9_<>?,.[\\] ]{0,60})\\s+getUserById\\s*\\('
+    + '|\\bgetUserById\\s*:\\s*(?:async\\s+)?function\\b'
+    + '|(?:TABLE|VIEW|FUNCTION|PROCEDURE)\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[`"\\[]?getUserById\\b'
+    + '|\\bid=["\']getUserById["\']'
+  assert.equal(hasNestedQuantifier(defPattern), false, 'workspace go-to-definition regex must pass regex guard')
+  const goPat = '(?:func|type|var|const)\\s+GetUser\\b|func\\s*\\([^)]*\\)\\s*GetUser\\b'
+  assert.equal(hasNestedQuantifier(goPat), false, 'go package go-to-definition regex must pass regex guard')
 })
 
 test('clearing the search input clears previous search results immediately', async () => {
@@ -1258,4 +1371,107 @@ test('read-only capabilities disable file creation and mark editor read-only', a
   nodes = nodesOf(render())
   const editor = nodes.find(node => node.props && node.props.tab && typeof node.props.onSave === 'function')
   assert.equal(editor.props.canWriteFiles, false, 'editor receives canWriteFiles=false in read-only mode')
+})
+
+test('explorer lazily loads directories via /dir and dims git-ignored entries', async () => {
+  const dirCalls = []
+  const lazyFetch = async route => {
+    const url = String(route)
+    if (url.includes('/dir')) {
+      const parsed = new URL('http://x' + url)
+      const p = parsed.searchParams.get('path') || ''
+      dirCalls.push(p)
+      if (p === '') {
+        return {
+          status: 200,
+          json: async () => ({
+            ok: true,
+            data: {
+              path: '',
+              entries: [
+                { name: 'node_modules', path: 'node_modules', type: 'directory', ignored: true },
+                { name: 'src', path: 'src', type: 'directory', ignored: false },
+                { name: '.env', path: '.env', type: 'file', ignored: true },
+              ],
+            },
+          }),
+        }
+      }
+      if (p === 'src') {
+        return {
+          status: 200,
+          json: async () => ({
+            ok: true,
+            data: {
+              path: 'src',
+              entries: [{ name: 'App.tsx', path: 'src/App.tsx', type: 'file', ignored: false }],
+            },
+          }),
+        }
+      }
+    }
+    if (url.includes('/status')) {
+      return { status: 200, json: async () => ({ ok: true, data: { repository: '/repo', branch: { head: 'main' }, writeAllowed: true, staged: [], unstaged: [], untracked: [], conflicts: [] } }) }
+    }
+    if (url.includes('/files')) return { status: 200, json: async () => ({ ok: true, data: { files: ['src/App.tsx'] } }) }
+    if (url.includes('/branches')) return { status: 200, json: async () => ({ ok: true, data: { branches: [{ name: 'main' }] } }) }
+    if (url.includes('/log')) return { status: 200, json: async () => ({ ok: true, data: { commits: [] } }) }
+    return { status: 200, json: async () => ({ ok: true, data: {} }) }
+  }
+  const captured = loadModule({ fetch: lazyFetch })
+  const React = statefulReact()
+  const module = captured.factory(specifier => {
+    if (specifier === 'react') return React
+    if (specifier === 'react-dom') return { createPortal: () => null }
+    throw new Error('unexpected require: ' + specifier)
+  })
+  let mainComponent
+  module.apply({
+    effect(callback) { return callback() },
+    sidebarRightTabs: { register() { return function () {} } },
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(options, component) {
+        if (options.name === 'main') mainComponent = component
+        return function () {}
+      },
+    },
+  })
+  const render = () => {
+    React.begin()
+    const wrapper = mainComponent({ useSessions: () => 'session-1' })
+    return wrapper.type(wrapper.props)
+  }
+  const nodesOf = tree => {
+    const nodes = []
+    const walk = node => {
+      if (node === null || node === undefined) return
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (typeof node !== 'object') return
+      if (node.props) nodes.push(node)
+      if (node.children) node.children.forEach(walk)
+    }
+    walk(tree)
+    return nodes
+  }
+  render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(dirCalls.includes(''), 'initial mount loads root directory')
+  assert.ok(!dirCalls.includes('src'), 'subdirectories are not fetched until expanded')
+
+  let nodes = nodesOf(render())
+  const explorer = nodes.find(node => node.props && typeof node.props.onToggleDir === 'function')
+  assert.ok(explorer, 'FileExplorer receives onToggleDir and dirEntries')
+  assert.equal(explorer.props.dirEntries[''].length, 3)
+  assert.equal(explorer.props.dirEntries[''][0].ignored, true)
+  assert.equal(explorer.props.dirEntries[''][2].ignored, true)
+
+  explorer.props.onToggleDir('src')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(dirCalls.includes('src'), 'expanding src lazily fetches /dir?path=src')
+  nodes = nodesOf(render())
+  const explorerAfter = nodes.find(node => node.props && typeof node.props.onToggleDir === 'function')
+  assert.deepEqual(explorerAfter.props.dirEntries.src.map(e => e.path), ['src/App.tsx'])
 })

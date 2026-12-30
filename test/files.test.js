@@ -157,6 +157,20 @@ test('walkFiles lists files, skips .git and reports its caps', async () => {
   assert.ok(capped.files.length <= 2)
 })
 
+test('walkFiles skips heavy build/dependency directories', async () => {
+  const fs = memoryFs({
+    '/repo/src/Main.java': 'class Main {}',
+    '/repo/.env': 'PORT=8080',
+    '/repo/node_modules/pkg/index.js': 'module.exports = 1',
+    '/repo/service/target/classes/Main.class': 'bin',
+    '/repo/.venv/lib/site.py': 'x = 1',
+  })
+  const platform = filePlatform(fs)
+  const root = await fs.resolve('/repo')
+  const walked = await walkFiles(platform, { root })
+  assert.deepEqual(walked.files.map(file => file.rel).sort(), ['.env', 'src/Main.java'])
+})
+
 test('walkFiles never leaves the workspace through a symlinked directory', async () => {
   const fs = memoryFs({ '/repo/a.txt': 'a', '/outside/secret.txt': 's' })
   const fallback = fs.listDir
