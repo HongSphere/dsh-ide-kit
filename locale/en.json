@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "IDE panel",
+    "description": "A visual IDE panel for the current session's workspace, designed for human inspection and manual edits alongside the agent. Open the IDE card on the right Sidebar's start page to browse and filter workspace files, create/rename/delete files, search content with regex/case/glob filters, edit with line numbers, syntax highlighting, go-to-definition, copy path:line ref and version checks, review unified diffs and commit history, switch or create branches, merge branches, and stage, discard or commit changes. All operations stay confined to the session workspace."
+  }
+}

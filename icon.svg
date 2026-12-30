@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="IDE kit">
+  <path d="M13 10.5 7.5 18 13 25.5" fill="none" stroke="#64748b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M23 10.5 28.5 18 23 25.5" fill="none" stroke="#64748b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18 11.5v13" fill="none" stroke="#64748b" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="18" cy="18" r="3.2" fill="#4c7df0"/>
+</svg>

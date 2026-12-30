@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-ide-kit
+      name: 'dsh-ide-kit'
+      config: {}
